@@ -116,11 +116,16 @@ mdx: {
 | `jsxImportSource`      | `'react'` | JSX runtime package used by compiled modules.                           |
 | `math`                 | disabled  | Build-time math parsing and rendering. Use `{}` to enable.              |
 | `providerImportSource` | `''`      | Optional MDX component-provider import; empty means no provider import. |
+| `ruby`                 | disabled  | Use `{}` to enable inline ruby or `{ lang: 'ja' }` to set its language. |
 
 Authored ESM and MDX JSX remain part of the compiled module. `providerImportSource` controls MDX
 component-provider wiring; it is not a switch for preserving or stripping JSX.
 
 ### Markdown extensions
+
+With `mdx.ruby` enabled, write `｜華燭《かしょく》` to display the reading above 華燭.
+Use a full-width vertical bar and keep the base and reading on the same line. The syntax also
+works in table cells and footnotes. Use inline code to show the notation literally.
 
 Each supported extension is independently optional:
 

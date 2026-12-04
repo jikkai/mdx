@@ -62,6 +62,7 @@ export interface IMdxConfig {
   jsxImportSource?: string
   math?: false | IMathConfig
   providerImportSource?: string
+  ruby?: false | { lang?: string }
 }
 
 export interface IHighlightConfig {
@@ -168,6 +169,7 @@ export interface IAmamoMDXConfig {
       singleDollar: boolean
     }
     providerImportSource: string
+    ruby: { lang?: string } | null
   }
   media: INormalizedMediaConfig
   root: string
@@ -394,6 +396,7 @@ export function normalizeConfig(config: IAmamoMdxConfig): IAmamoMDXConfig {
         singleDollar: math?.singleDollar ?? true,
       },
       providerImportSource: config.mdx?.providerImportSource ?? '',
+      ruby: config.mdx?.ruby || null,
     },
     media: {
       attributes: Object.fromEntries(

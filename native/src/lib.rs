@@ -5,6 +5,7 @@ mod document;
 mod hast;
 mod manifest;
 mod math;
+mod ruby;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

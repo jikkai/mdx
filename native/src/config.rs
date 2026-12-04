@@ -89,6 +89,12 @@ pub struct NativeMdxConfig {
     pub jsx_import_source: String,
     pub math: NativeMathConfig,
     pub provider_import_source: String,
+    pub ruby: Option<NativeRubyConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NativeRubyConfig {
+    pub lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

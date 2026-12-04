@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { ComponentType } from 'react'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { test } from 'vitest'
 import type { IAmamoMdxConfig } from '../config.js'
 import { normalizeConfig, z } from '../config.js'
@@ -262,6 +265,67 @@ test('can disable single-dollar inline math without disabling display math', () 
   assert.match(module, /Costs \$5 today/)
   assert.match(module, /amamo-math-display/)
   assert.doesNotMatch(module, /amamo-math-inline/)
+})
+
+async function renderRubyPost(body: string, ruby?: false | { lang?: string }) {
+  const options = normalizeConfig({
+    ...sourceConfig,
+    highlight: false,
+    mdx: ruby === undefined ? {} : { ruby },
+  })
+  const input = {
+    collection: 'posts',
+    file: '/project/content/posts/ruby.mdx',
+    key: 'ruby',
+    source: `---\ntitle: Ruby\n---\n${body}`,
+  }
+  const [record] = prepareNativeBatch(options, [input]).finish([])
+  assert.ok(record)
+  const code = record.module.replace(
+    '"react/jsx-runtime"',
+    JSON.stringify(import.meta.resolve('react/jsx-runtime')),
+  )
+  const { default: Post } = (await import(
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+  )) as {
+    default: ComponentType<{ components: Record<string, string> }>
+  }
+  return renderToStaticMarkup(createElement(Post, { components: { a: 'mark', p: 'article' } }))
+}
+
+test('renders inline ruby like authored markup while preserving code, MDX and literal text', async () => {
+  const article = [
+    '｜華燭《かしょく》｜祝《はふり》[^note]',
+    '',
+    '| 詞 |',
+    '| --- |',
+    '| **｜咳き上ぐ《せきあぐ》** |',
+    '',
+    '[^note]: ｜相好《そうごう》',
+  ].join('\n')
+  const markup = article.replaceAll(
+    /｜([^《]+)《([^》]+)》/gu,
+    '<ruby lang="ja">$1<rt>$2</rt></ruby>',
+  )
+  const html = await renderRubyPost(article, { lang: 'ja' })
+  assert.equal(html, await renderRubyPost(markup))
+  assert.match(html, /<ruby lang="ja">相好<rt>そうごう<\/rt><\/ruby>/u)
+  assert.match(html, /<td><strong><ruby/u)
+  assert.match(html, /<mark[^>]+data-footnote-ref/u)
+  assert.match(await renderRubyPost('｜字《じ》', {}), /<ruby>字<rt>じ<\/rt><\/ruby>/u)
+  assert.match(await renderRubyPost('｜字《じ》'), /｜字《じ》/u)
+
+  const literal = [
+    '`｜字《じ》`',
+    '~~~text',
+    '｜字《じ》',
+    '~~~',
+    '<i title="｜字《じ》">{"｜字《じ》"}</i>',
+    '<pre>｜字《じ》</pre>',
+    'https://example.org/｜字《じ》',
+    '《书名》 ｜字《》 ｜《じ》 ｜未闭合 ｜跨\n行《じ》',
+  ].join('\n\n')
+  assert.equal(await renderRubyPost(literal, {}), await renderRubyPost(literal))
 })
 
 test('adds stable automatic heading IDs only when enabled', () => {

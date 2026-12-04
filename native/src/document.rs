@@ -93,6 +93,9 @@ pub fn prepare_mdx(
     let options = mdx_options(file, config);
     let mut mdast = mdxjs::mdast_util_from_mdx(body, &options)
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
+    if let Some(ruby) = &config.ruby {
+        crate::ruby::apply(&mut mdast, ruby.lang.as_deref());
+    }
     let content = prepare_content(&mut mdast, config.extensions.heading_ids);
     let reading_words = reading_units(&mdast);
     let mut code_blocks = Vec::new();
@@ -555,6 +558,7 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
+            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/hello",
@@ -595,6 +599,7 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
+            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/table",
@@ -620,6 +625,7 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
+            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/hello",
@@ -659,6 +665,7 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
+            ruby: None,
         };
         let media = NativeMediaConfig::default();
 
@@ -704,6 +711,7 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
+            ruby: None,
         };
         let media = NativeMediaConfig {
             missing: MediaMissing::Error,
