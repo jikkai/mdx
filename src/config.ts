@@ -50,6 +50,7 @@ export interface IMathConfig {
 }
 
 export interface IMdxExtensionsConfig {
+  definitionLists?: boolean
   footnotes?: boolean
   headingIds?: boolean
   taskLists?: boolean
@@ -383,6 +384,7 @@ export function normalizeConfig(config: IAmamoMdxConfig): IAmamoMDXConfig {
     manifests,
     mdx: {
       extensions: {
+        definitionLists: config.mdx?.extensions?.definitionLists ?? false,
         footnotes: config.mdx?.extensions?.footnotes ?? gfm,
         headingIds: config.mdx?.extensions?.headingIds ?? false,
         taskLists: config.mdx?.extensions?.taskLists ?? gfm,

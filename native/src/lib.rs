@@ -1,6 +1,7 @@
 mod cache;
 mod config;
 mod content;
+mod definition_lists;
 mod document;
 mod hast;
 mod manifest;

@@ -97,9 +97,12 @@ pub struct NativeRubyConfig {
     pub lang: Option<String>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeMdxExtensionsConfig {
+    #[serde(default)]
+    pub definition_lists: bool,
     pub footnotes: bool,
     pub heading_ids: bool,
     pub task_lists: bool,
@@ -246,6 +249,7 @@ mod tests {
     fn reads_math_and_extensions_from_mdx_configuration() {
         let config = serde_json::from_value::<NativeMdxConfig>(json!({
             "extensions": {
+                "definitionLists": true,
                 "footnotes": false,
                 "headingIds": true,
                 "taskLists": false
@@ -262,6 +266,7 @@ mod tests {
         }))
         .unwrap();
 
+        assert!(config.extensions.definition_lists);
         assert!(!config.extensions.footnotes);
         assert!(config.extensions.heading_ids);
         assert!(!config.extensions.task_lists);

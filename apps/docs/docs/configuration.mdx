@@ -96,6 +96,7 @@ collection.
 ```ts
 mdx: {
   extensions: {
+    definitionLists: false,
     footnotes: true,
     headingIds: false,
     taskLists: true,
@@ -129,15 +130,21 @@ works in table cells and footnotes. Use inline code to show the notation literal
 
 Each supported extension is independently optional:
 
-| Key          | Default      | Behavior                                  |
-| ------------ | ------------ | ----------------------------------------- |
-| `footnotes`  | inherits GFM | `Reference[^id]` and `[^id]: Definition`. |
-| `headingIds` | `false`      | Derives IDs from static heading text.     |
-| `taskLists`  | inherits GFM | `- [ ] Todo` and `- [x] Done`.            |
+| Key               | Default      | Behavior                                                    |
+| ----------------- | ------------ | ----------------------------------------------------------- |
+| `definitionLists` | `false`      | `Term` followed by `: Definition`, emitted as `<dl>/<div>`. |
+| `footnotes`       | inherits GFM | `Reference[^id]` and `[^id]: Definition`.                   |
+| `headingIds`      | `false`      | Derives IDs from static heading text.                       |
+| `taskLists`       | inherits GFM | `- [ ] Todo` and `- [x] Done`.                              |
 
 `footnotes` and `taskLists` use their explicit value when present; otherwise they follow `gfm`.
 This allows either feature to be enabled while the rest of GFM is off, or disabled while tables,
 autolinks, and other GFM syntax remain on.
+
+With `definitionLists` enabled, a term line followed by `: Definition` compiles into `<dl>` with
+each term-definition group wrapped in `<div>` (`<dl><div><dt>...</dt><dd>...</dd></div></dl>`).
+Tight pairs inside one paragraph stay in the same `<dl>`, blank lines between pairs start a new
+`<dl>`, and indented continuation lines stay inside the preceding `<dd>`.
 
 Generated footnote anchors are namespaced by document, so rendering multiple compiled documents on
 one page does not duplicate their IDs. Automatic heading IDs lowercase text, preserve Unicode
@@ -145,8 +152,8 @@ letters and numbers, replace other runs with hyphens, and append `-2`, `-3`, and
 duplicates. Use an authored MDX heading such as `<h2 id="custom-id">Heading</h2>` when the ID must be
 fixed manually.
 
-No shorthand is added for marks, subscripts, superscripts, or definition lists. Standard MDX
-elements such as `<mark>`, `<sub>`, `<sup>`, and `<dl>` remain available without configuration.
+No shorthand is added for marks, subscripts, or superscripts. Standard MDX elements such as
+`<mark>`, `<sub>`, and `<sup>` remain available without configuration.
 
 ## Math
 

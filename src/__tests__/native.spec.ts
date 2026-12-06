@@ -328,6 +328,139 @@ test('renders inline ruby like authored markup while preserving code, MDX and li
   assert.equal(await renderRubyPost(literal, {}), await renderRubyPost(literal))
 })
 
+async function renderMdxPost(
+  body: string,
+  mdx: IAmamoMdxConfig['mdx'] = {},
+  components: Record<string, string> = {},
+) {
+  const options = normalizeConfig({
+    ...sourceConfig,
+    highlight: false,
+    mdx,
+  })
+  const input = {
+    collection: 'posts',
+    file: '/project/content/posts/deflist.mdx',
+    key: 'deflist',
+    source: `---\ntitle: Definition Lists\n---\n${body}`,
+  }
+  const [record] = prepareNativeBatch(options, [input]).finish([])
+  assert.ok(record)
+  const code = record.module.replace(
+    '"react/jsx-runtime"',
+    JSON.stringify(import.meta.resolve('react/jsx-runtime')),
+  )
+  const { default: Post } = (await import(
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+  )) as {
+    default: ComponentType<{ components: Record<string, string> }>
+  }
+  return renderToStaticMarkup(createElement(Post, { components }))
+}
+
+test('renders definition lists only when enabled, preserving stanzas, inline syntax, and component overrides', async () => {
+  const lyrics = [
+    'それぞれの夜を越えて[^note]',
+    ': 跨越每一个的夜晚',
+    '｜星《ほし》は謳うだろう',
+    ': 　群星依然讴歌',
+    '',
+    '<span>怒</span><span>怒</span>',
+    ': <span>怒</span><span>怒</span>',
+    '',
+    '<section>',
+    '',
+    'かなしいね',
+    ': 悲伤呢',
+    '',
+    '</section>',
+    '',
+    '[^note]: *nirvāṇa*',
+  ].join('\n')
+
+  const rendered = await Promise.all(
+    [false, true].map((hardBreaks) =>
+      renderMdxPost(lyrics, {
+        extensions: { definitionLists: true, footnotes: true },
+        hardBreaks,
+        ruby: { lang: 'ja' },
+      }),
+    ),
+  )
+
+  for (const html of rendered) {
+    assert.equal(html.match(/<dl>/g)?.length, 3)
+    assert.match(
+      html,
+      /<dl><div><dt>それぞれの夜を越えて<sup><a[^>]+data-footnote-ref[^>]*>1<\/a><\/sup><\/dt><dd>跨越每一个的夜晚<\/dd><\/div><div><dt><ruby lang="ja">星<rt>ほし<\/rt><\/ruby>は謳うだろう<\/dt><dd>\u3000群星依然讴歌<\/dd><\/div><\/dl>/u,
+    )
+    assert.match(
+      html,
+      /<dl><div><dt><span>怒<\/span><span>怒<\/span><\/dt><dd><span>怒<\/span><span>怒<\/span><\/dd><\/div><\/dl>/u,
+    )
+    assert.match(
+      html,
+      /<section><dl><div><dt>かなしいね<\/dt><dd>悲伤呢<\/dd><\/div><\/dl><\/section>/u,
+    )
+    assert.match(html, /<em>nirvāṇa<\/em>/u)
+  }
+
+  const disabledHtml = await renderMdxPost('Term\n: Definition', { hardBreaks: true })
+  assert.doesNotMatch(disabledHtml, /<dl>|<dt>|<dd>/)
+
+  const overriddenHtml = await renderMdxPost(
+    'Term\n: Definition',
+    { extensions: { definitionLists: true } },
+    { dd: 'p', dl: 'section', dt: 'h4' },
+  )
+  assert.equal(overriddenHtml, '<section><div><h4>Term</h4><p>Definition</p></div></section>')
+})
+
+test('handles multi-term, multi-definition, indented continuations, loose definitions, and non-definition colons', async () => {
+  const doc = [
+    ': Leading colon without term',
+    '',
+    'Term A',
+    'Term B',
+    ': Def 1',
+    '  Def 1 cont',
+    ': Def 2',
+    'Term C',
+    ': Def 3 line 1',
+    'Def 3 lazy wrap',
+    '',
+    'Loose Term',
+    '',
+    ': Loose Def 1',
+    '',
+    ': Loose Def 2',
+    '',
+    'Note: ordinary colon and :emoji:',
+    '',
+    '```text',
+    'Code term',
+    ': Code def',
+    '```',
+  ].join('\n')
+
+  const html = await renderMdxPost(doc, {
+    extensions: { definitionLists: true },
+    hardBreaks: true,
+  })
+
+  assert.match(html, /^<p>: Leading colon without term<\/p>/)
+  assert.match(
+    html,
+    /<dl><div><dt>Term A<\/dt><dt>Term B<\/dt><dd>Def 1<br\/>Def 1 cont<\/dd><dd>Def 2<\/dd><\/div><div><dt>Term C<\/dt><dd>Def 3 line 1<br\/>Def 3 lazy wrap<\/dd><\/div><\/dl>/,
+  )
+  assert.match(
+    html,
+    /<dl><div><dt>Loose Term<\/dt><dd>Loose Def 1<\/dd><dd>Loose Def 2<\/dd><\/div><\/dl>/,
+  )
+  assert.match(html, /<p>Note: ordinary colon and :emoji:<\/p>/)
+  assert.match(html, /<pre><code class="language-text">Code term\n: Code def\n<\/code><\/pre>/)
+})
+
 test('adds stable automatic heading IDs only when enabled', () => {
   const headings =
     '## Route *Planning*\n\n## Route Planning\n\n## 路线 规划\n\n## ![Route map](https://example.com/map.png)\n\n## API `merge` [#merge]\n\nMerge details.\n'

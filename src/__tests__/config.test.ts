@@ -33,6 +33,7 @@ test('normalizes Zod configuration and rejects executable values', () => {
   assert.equal(normalized.cache.directory, '/project/.amamo-mdx/cache')
   assert.equal(normalized.mdx.gfm, true)
   assert.deepEqual(normalized.mdx.extensions, {
+    definitionLists: false,
     footnotes: true,
     headingIds: false,
     taskLists: true,
@@ -174,6 +175,7 @@ test('normalizes optional MDX extensions with GFM inheritance', () => {
   })
 
   assert.deepEqual(normalizeConfig({ ...config, mdx: { gfm: false } }).mdx.extensions, {
+    definitionLists: false,
     footnotes: false,
     headingIds: false,
     taskLists: false,
@@ -184,6 +186,7 @@ test('normalizes optional MDX extensions with GFM inheritance', () => {
       mdx: {
         gfm: false,
         extensions: {
+          definitionLists: true,
           footnotes: true,
           headingIds: true,
           taskLists: true,
@@ -191,6 +194,7 @@ test('normalizes optional MDX extensions with GFM inheritance', () => {
       },
     }).mdx.extensions,
     {
+      definitionLists: true,
       footnotes: true,
       headingIds: true,
       taskLists: true,
@@ -202,6 +206,7 @@ test('normalizes optional MDX extensions with GFM inheritance', () => {
       mdx: { extensions: { footnotes: false, taskLists: false } },
     }).mdx.extensions,
     {
+      definitionLists: false,
       footnotes: false,
       headingIds: false,
       taskLists: false,

@@ -106,6 +106,9 @@ pub fn prepare_mdx(
         apply_hard_breaks(&mut mdast);
     }
     let mut tree = mdxjs::mdast_util_to_hast(&mdast);
+    if config.extensions.definition_lists {
+        crate::definition_lists::apply(&mut tree, body, config.hard_breaks);
+    }
     rewrite_document_anchors(&mut tree, document_id);
     replace_math(&mut tree, file, &config.math)?;
     remove_table_line_breaks(&mut tree);
