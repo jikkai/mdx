@@ -2,6 +2,9 @@
 description: 完整配置参考：集合定义、Markdown 扩展开关、RaTeX 数学公式、Shiki 高亮、媒体重写、派生元数据、JSON manifest 与缓存策略。
 ---
 
+import sineWave from './assets/sine-wave.png'
+import realNumbers from './assets/real-numbers.svg'
+
 # 配置参考
 
 `defineConfig` 是零开销的类型辅助函数，原样返回传入对象。`normalizeConfig` 是实际的运行时边界：它会校验所有非 schema 配置项为纯可序列化数据、将 Zod 集合 schema 转为 JSON Schema Draft 2020-12、检查扩展冲突与校验上限、相对 `root` 解析路径并填充全部默认值，返回 `IAmamoMDXConfig`。
@@ -102,6 +105,21 @@ mdx: {
 | `math`                 | `false`   | 构建期 RaTeX 数学 SVG（传 `{}` 或配置对象启用） |
 | `extensions`           | 见下文    | 23 项独立可控的 Markdown 扩展与 GFM 细粒度开关  |
 
+<LivePreview className="extension-preview" language="markdown" source={'2 号站台\n北行列车'}>
+  <Tabs>
+    <Tab label="hardBreaks: false">{<p>2 号站台 北行列车</p>}</Tab>
+    <Tab label="hardBreaks: true">
+      {
+        <p>
+          2 号站台
+          <br />
+          北行列车
+        </p>
+      }
+    </Tab>
+  </Tabs>
+</LivePreview>
+
 ## Markdown 扩展
 
 `mdx.extensions` 下共有 23 个可选键。纯布尔扩展接受 `true` / `false`；支持详细配置的扩展接受 `boolean` 或选项对象（传入对象即视为启用）。
@@ -121,10 +139,26 @@ mdx: {
 | [`tables`](/zh-CN/markdown-extensions/#gfm)                   | `mdx.gfm`     | GFM 管道表格（`<table>`）                |
 | [`taskLists`](/zh-CN/markdown-extensions/#gfm)                | `mdx.gfm`     | `- [ ]` 与 `- [x]` 任务复选列表          |
 
+<LivePreview className="extension-preview" language="markdown" source={"日程见 https://example.com\n\n| 版本 | 状态 |\n| --- | --- |\n| ~~草稿~~ 1.0 | 就绪[^release] |\n\n- [x] 审校\n- [ ] 发布\n\n[^release]: 已由编辑核对。"}>
+日程见 https://example.com
+
+| 版本         | 状态           |
+| ------------ | -------------- |
+| ~~草稿~~ 1.0 | 就绪[^release] |
+
+- [x] 审校
+- [ ] 发布
+
+[^release]: 已由编辑核对。
+
+</LivePreview>
+
 <Callout title="下标与单波浪线删除线的互斥规则" variant="note">
   启用 `subscripts: true` 时，`singleTildeStrikethrough` 默认自动关闭，避免 `H~2~O` 与 `<del>`
   冲突。若同时显式将两者设为 `true`，会抛出 `AMAMO_CONFIG_INVALID`。
 </Callout>
+
+开启 `singleTildeStrikethrough` 时，`~草稿~` 显示为 <del>草稿</del>。关闭后保留原文 `~草稿~`。
 
 ### 行内扩展
 
@@ -142,6 +176,24 @@ mdx: {
 | [`abbreviations`](/zh-CN/markdown-extensions/#abbreviations) | `false` | `*[术语]: 说明` → `<abbr>`（[参数](#abbreviations)） |
 | [`smartypants`](/zh-CN/markdown-extensions/#smartypants)     | `false` | 弯引号、破折号与省略号（[参数](#smartypants)）       |
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'==修订==：++面积++为 x^2^，水分子式为 H~2~O。||答案||《《重点》》'}
+>
+  {
+    <p>
+      <mark>修订</mark>：<ins>面积</ins>为 x<sup>2</sup>，水分子式为 H<sub>2</sub>O。
+      <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+        答案
+      </span>
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        重点
+      </span>
+    </p>
+  }
+</LivePreview>
+
 ### 块级扩展
 
 以下块级扩展默认全部关闭（`false`）：
@@ -152,6 +204,21 @@ mdx: {
 | [`containers`](/zh-CN/markdown-extensions/#containers)           | `false` | 围栏容器 `:::name` 与 `:::details`（[参数](#containers)） |
 | [`definitionLists`](/zh-CN/markdown-extensions/#definitionlists) | `false` | `词条` + `: 定义` 定义列表（`<dl>`）                      |
 | [`figures`](/zh-CN/markdown-extensions/#figures)                 | `false` | 独立图片自动包裹 `<figure>`（[参数](#figures)）           |
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'振幅\n: 从中线到波峰的距离。'}
+>
+  {
+    <dl>
+      <div>
+        <dt>振幅</dt>
+        <dd>从中线到波峰的距离。</dd>
+      </div>
+    </dl>
+  }
+</LivePreview>
 
 ### 链接与标题
 
@@ -176,6 +243,14 @@ abbreviations: {
 }
 ```
 
+<LivePreview className="extension-preview" language="markdown" source={'HTML 描述页面结构。'}>
+  {
+    <p>
+      <abbr title="HyperText Markup Language">HTML</abbr> 描述页面结构。
+    </p>
+  }
+</LivePreview>
+
 - 术语：非空、单行、不含 `]`，单条 ≤ 128 字节。
 - 说明：经 `trim()` 后非空、单行，单条 ≤ 1 KiB；整个 `definitions` 总计 ≤ 64 KiB。
 - 文档内声明的 `*[术语]: 说明` 优先级高于全局 `definitions`。
@@ -189,6 +264,21 @@ alerts: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'> [!TIP]- 键盘快捷键\n> 按 Tab 移至下一个控件。'}
+>
+  {
+    <details className="amamo-alert amamo-alert-tip" data-alert="tip">
+      <summary className="amamo-alert-title" data-alert-title="">
+        键盘快捷键
+      </summary>
+      <p>按 Tab 移至下一个控件。</p>
+    </details>
+  }
+</LivePreview>
+
 - `types`：非空，最多 32 项，每项匹配 `/^[a-z][a-z0-9-]*$/i`（内部归一化为小写）。
 - 文档书写时标记**严格全大写**（如 `[!NOTE]`），不受 `types` 大小写影响。
 
@@ -201,6 +291,44 @@ autolinkHeadings: {
 }
 ```
 
+<LivePreview className="extension-preview" language="markdown" source={'### 观察笔记'}>
+  {
+    <div className="anchor-examples">
+      <div>
+        <code>append</code>
+        <h3 id="notes-append">
+          观察笔记
+          <a href="#notes-append" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
+            #
+          </a>
+        </h3>
+      </div>
+      <div>
+        <code>prepend</code>
+        <h3 id="notes-prepend">
+          <a
+            href="#notes-prepend"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+          观察笔记
+        </h3>
+      </div>
+      <div>
+        <code>wrap</code>
+        <h3 id="notes-wrap">
+          <a href="#notes-wrap" className="amamo-heading-anchor">
+            观察笔记
+          </a>
+        </h3>
+      </div>
+    </div>
+  }
+</LivePreview>
+
 - `behavior` 为 `'append'` 或 `'prepend'` 时，`label` 不能为空字符串。
 - 省略 `headingIds` 时会自动启用；若同时显式写 `headingIds: false` 会抛出 `AMAMO_CONFIG_INVALID`。
 
@@ -211,6 +339,21 @@ containers: {
   names: ['note', 'warning', 'details'], // 省略则允许任意合法容器名
 }
 ```
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={':::details 修订记录\n编辑已审阅初稿。\n:::'}
+>
+  {
+    <details className="amamo-container amamo-container-details" data-container="details">
+      <summary className="amamo-container-title" data-container-title="">
+        修订记录
+      </summary>
+      <p>编辑已审阅初稿。</p>
+    </details>
+  }
+</LivePreview>
 
 - 省略 `names` 时，允许任意匹配 `/^[a-z][a-z0-9_-]*$/i` 的名称。
 - 传入 `names` 时必须非空，最多 64 项，且每项匹配上述正则。
@@ -225,6 +368,21 @@ externalLinks: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'[CommonMark 规范](https://spec.commonmark.org/)'}
+>
+  {
+    <p>
+      <a href="https://spec.commonmark.org/" target="_blank" rel="noopener noreferrer">
+        CommonMark 规范
+      </a>
+      （在新标签页打开）
+    </p>
+  }
+</LivePreview>
+
 - `protocols`：非空，最多 32 项，每项匹配 `/^[a-z][a-z0-9+.-]*$/i`。
 - `rel`：每项非空且不含空白字符（按不区分大小写去重）。
 - `target`：单行字符串，不得包含换行符。
@@ -237,6 +395,39 @@ figures: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'![从零到 2π 的正弦曲线](./assets/sine-wave.png "图 1　一个完整周期")'}
+>
+  <Tabs>
+    <Tab label="title-or-alt">
+      {
+        <figure>
+          <img src={sineWave} alt="从零到 2π 的正弦曲线" title="图 1　一个完整周期" />
+          <figcaption>图 1　一个完整周期</figcaption>
+        </figure>
+      }
+    </Tab>
+    <Tab label="title">
+      {
+        <figure>
+          <img src={sineWave} alt="从零到 2π 的正弦曲线" title="图 1　一个完整周期" />
+          <figcaption>图 1　一个完整周期</figcaption>
+        </figure>
+      }
+    </Tab>
+    <Tab label="alt">
+      {
+        <figure>
+          <img src={sineWave} alt="从零到 2π 的正弦曲线" title="图 1　一个完整周期" />
+          <figcaption>从零到 2π 的正弦曲线</figcaption>
+        </figure>
+      }
+    </Tab>
+  </Tabs>
+</LivePreview>
+
 #### `ruby`
 
 ```ts
@@ -244,6 +435,14 @@ ruby: {
   lang: 'ja', // 可选 BCP 47 语言标签；默认省略
 }
 ```
+
+<LivePreview className="extension-preview" language="markdown" source={'｜東京《とうきょう》'}>
+  {
+    <ruby lang="ja">
+      東京<rt>とうきょう</rt>
+    </ruby>
+  }
+</LivePreview>
 
 - `lang`：指定时必须非空且不含空白字符。
 
@@ -257,6 +456,14 @@ smartypants: {
 }
 ```
 
+<LivePreview className="extension-preview" language="markdown" source={'"Ready..." -- A --- B'}>
+  <Tabs>
+    <Tab label="oldschool">{<p>“Ready…” – A — B</p>}</Tab>
+    <Tab label="inverted">{<p>“Ready…” — A – B</p>}</Tab>
+    <Tab label="false">{<p>“Ready…” -- A --- B</p>}</Tab>
+  </Tabs>
+</LivePreview>
+
 - `'oldschool'`（或 `true`）：`--` → `–`（短破折号），`---` → `—`（长破折号）。
 - `'inverted'`：互换两者（`--` → `—`，`---` → `–`）；设为 `false` 则关闭破折号转换。
 
@@ -264,11 +471,26 @@ smartypants: {
 
 ```ts
 wikiLinks: {
-  basePath: '/',
+  basePath: '../', // 默认值为 '/'
   slugify: 'github', // 'github' | 'preserve'
-  suffix: '',
+  suffix: '/', // 默认值为空字符串
 }
 ```
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'[[Getting Started|安装编译器]]'}
+>
+  {
+    <p>
+      <a href="../getting-started/" data-wikilink="Getting Started">
+        安装编译器
+      </a>{' '}
+      → <code>../getting-started/</code>
+    </p>
+  }
+</LivePreview>
 
 - `basePath`：禁止包含换行符以及 `javascript:`、`data:`、`vbscript:` 等危险协议。
 - `suffix`：禁止包含换行符、`#` 与 `?`。
@@ -285,6 +507,21 @@ mdx: {
   },
 }
 ```
+
+<LivePreview className="extension-preview" language="markdown" source={'$x \\in \\RR$'}>
+  <Tabs>
+    <Tab label="singleDollar: true">
+      {
+        <p>
+          <span className="formula-inline" role="math" aria-label="x 属于实数集">
+            <img src={realNumbers} alt="" />
+          </span>
+        </p>
+      }
+    </Tab>
+    <Tab label="singleDollar: false">{<p>$x \in \RR$</p>}</Tab>
+  </Tabs>
+</LivePreview>
 
 数学解析默认关闭：传入 `mdx.math: {}` 启用，设为 `false` 或省略则保留 `$` 为普通文本。设 `singleDollar: false` 可关闭行内 `$x$`，仅保留块级 `$$` 公式。
 
@@ -330,6 +567,24 @@ highlight: {
 - Meta 语法：`{1,3-4}`（`line-highlighted`）与 `/target/`（`word-highlighted`）。
 - 注释指令：`// [!code highlight]`、`// [!code ++]` / `// [!code --]`（`line-diff-add` / `line-diff-remove`）、`// [!code focus]`（`line-focused`）、`// [!code error|warning|info]` 与 `// [!code word:...]`。
 
+<LivePreview className="extension-preview" language="markdown" source={"```ts {3} /post/\nconst draft = true // [!code --]\nconst draft = false // [!code ++]\nexport const post = { draft }\n```"}>
+
+<Tabs>
+<Tab label="Shiki">
+
+```ts {3} /post/
+const draft = true // [!code --]
+const draft = false // [!code ++]
+export const post = { draft }
+```
+
+</Tab>
+<Tab label="highlight: false">
+  {<pre><code>{'const draft = true // [!code --]\nconst draft = false // [!code ++]\nexport const post = { draft }'}</code></pre>}
+</Tab>
+</Tabs>
+</LivePreview>
+
 高亮后的 HAST 随文档缓存一并落盘，不维护独立的磁盘高亮缓存。
 
 ## 媒体重写
@@ -352,6 +607,14 @@ media: {
 显式传入 `attributes` 会**整体替换**默认映射表，定制时请保留仍需处理的标签。设 `media: false` 可彻底禁用媒体重写。
 
 Markdown 语法生成的媒体元素（含 `<figure>` 内图片）中的相对路径会相对当前文档解析、校验不越出 `root`（越界报 `AMAMO_MEDIA_OUTSIDE_ROOT`），并重写为静态 ES 导入（`_amamoMedia0` 等）。以 `/`、`#`、`//`、`data:`、协议头开头的路径以及手写 JSX（如 `<img src="./manual.png" />`）均保持原样。
+
+<LivePreview className="extension-preview" language="markdown" source="![从零到 2π 的正弦曲线](./assets/sine-wave.png)">
+
+![从零到 2π 的正弦曲线](./assets/sine-wave.png)
+
+<a href={sineWave}>查看构建后的图片</a>
+
+</LivePreview>
 
 **缺失文件策略（`media.missing`）**：
 

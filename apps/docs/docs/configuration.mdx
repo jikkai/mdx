@@ -2,6 +2,9 @@
 description: Complete configuration reference for collections, MDX extensions, RaTeX math, Shiki highlighting, media rewriting, derived metadata, JSON manifests, and caching.
 ---
 
+import sineWave from './assets/sine-wave.png'
+import realNumbers from './assets/real-numbers.svg'
+
 # Configuration
 
 `defineConfig` returns its argument unchanged for TypeScript inference. `normalizeConfig` is the runtime boundary: it verifies plain serializable data, converts Zod collection schemas to JSON Schema Draft 2020-12, validates extension rules, resolves paths from `root`, and produces `IAmamoMDXConfig`.
@@ -103,6 +106,24 @@ mdx: {
 | `math`                 | `false`   | Build-time RaTeX math SVG (`{}` or `IMathConfig`)     |
 | `extensions`           | see below | 23 independently configurable Markdown syntax options |
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'Platform 2\nNorthbound train'}
+>
+  <Tabs>
+    <Tab label="hardBreaks: false">{<p>Platform 2 Northbound train</p>}</Tab>
+    <Tab label="hardBreaks: true">
+      {
+        <p>
+          Platform 2<br />
+          Northbound train
+        </p>
+      }
+    </Tab>
+  </Tabs>
+</LivePreview>
+
 ## MDX extensions
 
 All 23 keys under `mdx.extensions` are optional. Boolean extensions take `true` or `false`; configurable extensions accept `boolean` or an options object (passing an object enables the extension).
@@ -122,10 +143,26 @@ Each GFM construct inherits `mdx.gfm` (`true` by default) unless overridden:
 | [`tables`](/markdown-extensions/#gfm)                   | `mdx.gfm`     | GFM pipe tables (`<table>`)                        |
 | [`taskLists`](/markdown-extensions/#gfm)                | `mdx.gfm`     | `- [ ]` and `- [x]` checkbox lists                 |
 
+<LivePreview className="extension-preview" language="markdown" source={"Schedule: https://example.com\n\n| Edition | Status |\n| --- | --- |\n| ~~Draft~~ 1.0 | Ready[^release] |\n\n- [x] Review\n- [ ] Publish\n\n[^release]: Reviewed by the editor."}>
+Schedule: https://example.com
+
+| Edition       | Status          |
+| ------------- | --------------- |
+| ~~Draft~~ 1.0 | Ready[^release] |
+
+- [x] Review
+- [ ] Publish
+
+[^release]: Reviewed by the editor.
+
+</LivePreview>
+
 <Callout title="Subscripts and single-tilde strikethrough" variant="note">
   Enabling `subscripts: true` automatically sets `singleTildeStrikethrough` to `false` so `H~2~O`
   does not collide with `<del>`. Setting both to `true` throws `AMAMO_CONFIG_INVALID`.
 </Callout>
+
+With `singleTildeStrikethrough: true`, `~Draft~` renders as <del>Draft</del>. Set it to `false` to display \~Draft\~ literally.
 
 ### Inline extensions
 
@@ -143,6 +180,24 @@ All inline extensions default to `false`:
 | [`abbreviations`](/markdown-extensions/#abbreviations) | `false` | `*[TERM]: Expansion` → `<abbr>` ([options](#abbreviations))  |
 | [`smartypants`](/markdown-extensions/#smartypants)     | `false` | Curly quotes, dashes, and ellipses ([options](#smartypants)) |
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'==Revised==: ++area++ = x^2^; H~2~O. ||Answer:|| 《《重点》》'}
+>
+  {
+    <p>
+      <mark>Revised</mark>: <ins>area</ins> = x<sup>2</sup>; H<sub>2</sub>O.{' '}
+      <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+        Answer:
+      </span>{' '}
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        重点
+      </span>
+    </p>
+  }
+</LivePreview>
+
 ### Block extensions
 
 All block extensions default to `false`:
@@ -153,6 +208,21 @@ All block extensions default to `false`:
 | [`containers`](/markdown-extensions/#containers)           | `false` | Fenced `:::name` & `:::details` blocks ([options](#containers)) |
 | [`definitionLists`](/markdown-extensions/#definitionlists) | `false` | `Term` + `: Definition` description lists (`<dl>`)              |
 | [`figures`](/markdown-extensions/#figures)                 | `false` | Wrap standalone images in `<figure>` ([options](#figures))      |
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'Amplitude\n: The distance from the midline to a peak.'}
+>
+  {
+    <dl>
+      <div>
+        <dt>Amplitude</dt>
+        <dd>The distance from the midline to a peak.</dd>
+      </div>
+    </dl>
+  }
+</LivePreview>
 
 ### Links & headings
 
@@ -165,7 +235,7 @@ All block extensions default to `false`:
 
 ### Configurable extension options
 
-Each configurable extension accepts either `true` (using the defaults below) or a partial options object. Invalid values or limits throw `AMAMO_CONFIG_INVALID`.
+Set an extension to `true` to use its defaults, or pass an object to override individual options. Invalid values or limits throw `AMAMO_CONFIG_INVALID`.
 
 #### `abbreviations`
 
@@ -176,6 +246,18 @@ abbreviations: {
   },
 }
 ```
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'HTML describes the page structure.'}
+>
+  {
+    <p>
+      <abbr title="HyperText Markup Language">HTML</abbr> describes the page structure.
+    </p>
+  }
+</LivePreview>
 
 - Terms: non-empty, single-line, no `]`, max 128 bytes.
 - Expansions: non-empty after `trim()`, single-line, max 1 KiB each; max 64 KiB total across `definitions`.
@@ -190,6 +272,21 @@ alerts: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'> [!TIP]- Keyboard shortcut\n> Press Tab to move to the next control.'}
+>
+  {
+    <details className="amamo-alert amamo-alert-tip" data-alert="tip">
+      <summary className="amamo-alert-title" data-alert-title="">
+        Keyboard shortcut
+      </summary>
+      <p>Press Tab to move to the next control.</p>
+    </details>
+  }
+</LivePreview>
+
 - `types`: non-empty, max 32 entries matching `/^[a-z][a-z0-9-]*$/i` (normalized to lowercase).
 - Document markers are strictly uppercase (`[!NOTE]`) regardless of config casing.
 
@@ -202,6 +299,44 @@ autolinkHeadings: {
 }
 ```
 
+<LivePreview className="extension-preview" language="markdown" source={'### Field notes'}>
+  {
+    <div className="anchor-examples">
+      <div>
+        <code>append</code>
+        <h3 id="notes-append">
+          Field notes
+          <a href="#notes-append" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
+            #
+          </a>
+        </h3>
+      </div>
+      <div>
+        <code>prepend</code>
+        <h3 id="notes-prepend">
+          <a
+            href="#notes-prepend"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+          Field notes
+        </h3>
+      </div>
+      <div>
+        <code>wrap</code>
+        <h3 id="notes-wrap">
+          <a href="#notes-wrap" className="amamo-heading-anchor">
+            Field notes
+          </a>
+        </h3>
+      </div>
+    </div>
+  }
+</LivePreview>
+
 - `label` cannot be empty when `behavior` is `'append'` or `'prepend'`.
 - Automatically enables `headingIds` when omitted; throws `AMAMO_CONFIG_INVALID` if `headingIds: false` is set explicitly.
 
@@ -212,6 +347,21 @@ containers: {
   names: ['note', 'warning', 'details'], // omit to allow any valid name
 }
 ```
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={':::details Revision history\nThe editor approved the first draft.\n:::'}
+>
+  {
+    <details className="amamo-container amamo-container-details" data-container="details">
+      <summary className="amamo-container-title" data-container-title="">
+        Revision history
+      </summary>
+      <p>The editor approved the first draft.</p>
+    </details>
+  }
+</LivePreview>
 
 - When omitted, any container name matching `/^[a-z][a-z0-9_-]*$/i` is accepted.
 - When provided, `names` must be non-empty, max 64 entries, matching the same pattern.
@@ -226,6 +376,21 @@ externalLinks: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'[CommonMark specification](https://spec.commonmark.org/)'}
+>
+  {
+    <p>
+      <a href="https://spec.commonmark.org/" target="_blank" rel="noopener noreferrer">
+        CommonMark specification
+      </a>{' '}
+      (opens in a new tab)
+    </p>
+  }
+</LivePreview>
+
 - `protocols`: non-empty, max 32 entries matching `/^[a-z][a-z0-9+.-]*$/i`.
 - `rel`: non-empty tokens without whitespace (deduplicated case-insensitively).
 - `target`: single-line string (no `\r` or `\n`).
@@ -238,6 +403,53 @@ figures: {
 }
 ```
 
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={
+    '![A sine wave from zero to two pi](./assets/sine-wave.png "Figure 1. One complete period")'
+  }
+>
+  <Tabs>
+    <Tab label="title-or-alt">
+      {
+        <figure>
+          <img
+            src={sineWave}
+            alt="A sine wave from zero to two pi"
+            title="Figure 1. One complete period"
+          />
+          <figcaption>Figure 1. One complete period</figcaption>
+        </figure>
+      }
+    </Tab>
+    <Tab label="title">
+      {
+        <figure>
+          <img
+            src={sineWave}
+            alt="A sine wave from zero to two pi"
+            title="Figure 1. One complete period"
+          />
+          <figcaption>Figure 1. One complete period</figcaption>
+        </figure>
+      }
+    </Tab>
+    <Tab label="alt">
+      {
+        <figure>
+          <img
+            src={sineWave}
+            alt="A sine wave from zero to two pi"
+            title="Figure 1. One complete period"
+          />
+          <figcaption>A sine wave from zero to two pi</figcaption>
+        </figure>
+      }
+    </Tab>
+  </Tabs>
+</LivePreview>
+
 #### `ruby`
 
 ```ts
@@ -245,6 +457,14 @@ ruby: {
   lang: 'ja', // optional BCP 47 language tag; omitted by default
 }
 ```
+
+<LivePreview className="extension-preview" language="markdown" source={'｜東京《とうきょう》'}>
+  {
+    <ruby lang="ja">
+      東京<rt>とうきょう</rt>
+    </ruby>
+  }
+</LivePreview>
 
 - `lang`: when specified, must be non-empty and contain no whitespace.
 
@@ -258,6 +478,14 @@ smartypants: {
 }
 ```
 
+<LivePreview className="extension-preview" language="markdown" source={'"Ready..." -- A --- B'}>
+  <Tabs>
+    <Tab label="oldschool">{<p>“Ready…” – A — B</p>}</Tab>
+    <Tab label="inverted">{<p>“Ready…” — A – B</p>}</Tab>
+    <Tab label="false">{<p>“Ready…” -- A --- B</p>}</Tab>
+  </Tabs>
+</LivePreview>
+
 - `'oldschool'` (or `true`): `--` → `–` (en-dash), `---` → `—` (em-dash).
 - `'inverted'`: `--` → `—`, `---` → `–`. Set `false` to disable dash conversion.
 
@@ -265,11 +493,26 @@ smartypants: {
 
 ```ts
 wikiLinks: {
-  basePath: '/',
+  basePath: '../', // default: '/'
   slugify: 'github', // 'github' | 'preserve'
-  suffix: '',
+  suffix: '/', // default: ''
 }
 ```
+
+<LivePreview
+  className="extension-preview"
+  language="markdown"
+  source={'[[Getting Started|Set up the compiler]]'}
+>
+  {
+    <p>
+      <a href="../getting-started/" data-wikilink="Getting Started">
+        Set up the compiler
+      </a>{' '}
+      → <code>../getting-started/</code>
+    </p>
+  }
+</LivePreview>
 
 - `basePath`: rejects line breaks and dangerous URL schemes (`javascript:`, `data:`, `vbscript:`).
 - `suffix`: rejects line breaks, `#`, and `?`.
@@ -286,6 +529,21 @@ mdx: {
   },
 }
 ```
+
+<LivePreview className="extension-preview" language="markdown" source={'$x \\in \\RR$'}>
+  <Tabs>
+    <Tab label="singleDollar: true">
+      {
+        <p>
+          <span className="formula-inline" role="math" aria-label="x is a real number">
+            <img src={realNumbers} alt="" />
+          </span>
+        </p>
+      }
+    </Tab>
+    <Tab label="singleDollar: false">{<p>$x \in \RR$</p>}</Tab>
+  </Tabs>
+</LivePreview>
 
 Math is opt-in: pass `mdx.math: {}` to enable, or `false` / omit to keep `$` literal. Set `singleDollar: false` to disable inline `$x$` while keeping display `$$` blocks.
 
@@ -331,6 +589,24 @@ Set `highlight: false` to disable syntax highlighting. When enabled, `@amamo/mdx
 - Meta syntax: `{1,3-4}` (`line-highlighted`) and `/target/` (`word-highlighted`).
 - Comment notations: `// [!code highlight]`, `// [!code ++]` / `// [!code --]` (`line-diff-add` / `line-diff-remove`), `// [!code focus]` (`line-focused`), `// [!code error|warning|info]`, and `// [!code word:...]`.
 
+<LivePreview className="extension-preview" language="markdown" source={"```ts {3} /post/\nconst draft = true // [!code --]\nconst draft = false // [!code ++]\nexport const post = { draft }\n```"}>
+
+<Tabs>
+<Tab label="Shiki">
+
+```ts {3} /post/
+const draft = true // [!code --]
+const draft = false // [!code ++]
+export const post = { draft }
+```
+
+</Tab>
+<Tab label="highlight: false">
+  {<pre><code>{'const draft = true // [!code --]\nconst draft = false // [!code ++]\nexport const post = { draft }'}</code></pre>}
+</Tab>
+</Tabs>
+</LivePreview>
+
 Highlighted HAST is stored inside the document cache record; there is no separate highlighter cache on disk.
 
 ## Media
@@ -353,6 +629,14 @@ media: {
 Passing `attributes` replaces the entire default map—include any default tags you want preserved. Set `media: false` to disable media rewriting altogether.
 
 Relative URLs on Markdown-generated elements (including `<figure>` images) resolve from the MDX file, verify containment within `root` (`AMAMO_MEDIA_OUTSIDE_ROOT`), and become static ES imports (`_amamoMedia0`, ...). Absolute paths, `#`, `//`, `data:`, external schemes, and authored JSX (e.g. `<img src="./manual.png" />`) pass through untouched.
+
+<LivePreview className="extension-preview" language="markdown" source="![A sine wave from zero to two pi](./assets/sine-wave.png)">
+
+![A sine wave from zero to two pi](./assets/sine-wave.png)
+
+<a href={sineWave}>Open the bundled image</a>
+
+</LivePreview>
 
 **Missing file policy (`media.missing`)**:
 
