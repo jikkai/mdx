@@ -4,8 +4,8 @@ This repository ships one ESM package (`@amamo/mdx`), seven platform-specific na
 
 ## Prerequisites
 
-- **Node.js 20.19** or newer (CI runs Node.js 24).
-- **pnpm 12.23.0**.
+- **Node.js 24** for development and CI. Vitest 5 supports Node.js `^22.12.0 || ^24.0.0 || >=26.0.0`. The published package supports Node.js 20.19 and newer.
+- **pnpm 12.26.0**.
 - **Rust 1.97.1** with `rustfmt` and `clippy` (pinned in [rust-toolchain.toml](./rust-toolchain.toml)).
 - A supported local target from [the native target list](./apps/docs/docs/native-targets.mdx).
 

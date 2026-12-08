@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -95,7 +96,12 @@ pub fn project_field(
                 || serde_json::to_vec(value).expect("JSON value serializes"),
                 |value| value.as_bytes().to_vec(),
             );
-            Ok(Value::String(format!("{:x}", Sha256::digest(bytes))))
+            let digest = Sha256::digest(bytes);
+            let mut hex = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                write!(hex, "{byte:02x}").expect("writing to a String is infallible");
+            }
+            Ok(Value::String(hex))
         }
         Some(ProjectionTransform::MediaUrl) => {
             let value = source

@@ -939,6 +939,7 @@ mod tests {
         assert!(matches!(
             error,
             MathError::Parse(message) if message.contains("expanded token")
+                || message.contains("Macro expansion resource limit exceeded")
         ));
 
         let cyclic = HashMap::from([(r"\cycle".into(), r"\cycle\cycle".into())]);
