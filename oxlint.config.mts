@@ -15,10 +15,6 @@ export default amamo(
         files: ['src/compiler.ts', 'src/__tests__/vite.spec.ts'],
         rules: { 'no-await-in-loop': 'off' },
       },
-      {
-        files: ['native.cjs'],
-        rules: { 'preserve-caught-error': 'off' },
-      },
     ],
   },
 )

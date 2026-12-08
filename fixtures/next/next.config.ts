@@ -1,9 +1,9 @@
-import { fileURLToPath } from 'node:url'
-
 import { z } from '../../dist/index.js'
 import { withAmamoMdx } from '../../dist/next.js'
 
-const root = fileURLToPath(new URL('.', import.meta.url))
+// Next transpiles `next.config.ts` to CommonJS before loading it, so `import.meta`
+// is unavailable here; `__dirname` resolves to this fixture directory instead.
+const root = __dirname
 
 export default withAmamoMdx({
   root,

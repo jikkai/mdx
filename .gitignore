@@ -9,6 +9,8 @@
 **/dist/
 docs/superpowers/
 fixtures/next/out/
+fixtures/next/next-env.d.ts
+fixtures/next/*.tsbuildinfo
 /*.node
 /native.d.ts
 *.tgz

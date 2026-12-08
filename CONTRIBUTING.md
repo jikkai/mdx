@@ -4,7 +4,7 @@ This repository ships one ESM package (`@amamo/mdx`), seven platform-specific na
 
 ## Prerequisites
 
-- **Node.js 24** for development and CI. Vitest 5 supports Node.js `^22.12.0 || ^24.0.0 || >=26.0.0`. The published package supports Node.js 20.19 and newer.
+- **Node.js 24** for development and CI. Vitest 5 supports Node.js `^22.12.0 || ^24.0.0 || >=26.0.0`. The published package supports Node.js 20.19 and newer. Repository maintenance scripts are TypeScript and run directly through Node.js 24's built-in type stripping.
 - **pnpm 12.26.0**.
 - **Rust 1.97.1** with `rustfmt` and `clippy` (pinned in [rust-toolchain.toml](./rust-toolchain.toml)).
 - A supported local target from [the native target list](./apps/docs/docs/native-targets.mdx).
@@ -33,6 +33,7 @@ pnpm run check
 | `native/src/`         | Rust frontmatter validation, MDAST/HAST extensions, RaTeX math, cache, manifests. |
 | `src/__tests__/`      | Vitest integration tests exercising the real native binding and adapters.         |
 | `fixtures/next/`      | Next 16 fixture built with both Turbopack and Webpack in CI.                      |
+| `scripts/`            | TypeScript maintenance scripts, including release artifact validation.            |
 | `apps/docs/docs/`     | English and `zh-CN` Doctrine documentation sources.                               |
 
 See [the architecture codemap](./docs/CODEMAPS/architecture.md) for the complete compilation flow.

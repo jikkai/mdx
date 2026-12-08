@@ -22,7 +22,7 @@ Linux `gnu` vs `musl` detection inspects `process.report.getReport().header.glib
 
 ## Loading order and diagnostics
 
-`createCompiler()` normalizes configuration and may initialize Shiki without loading Rust. The native binary is loaded lazily by `native.cjs` on the first `build()`, `transform()`, or `remove()` call:
+`createCompiler()` normalizes configuration and may initialize Shiki without loading Rust. The native binary is loaded lazily by the binding loader in `src/native.ts` on the first `build()`, `transform()`, or `remove()` call:
 
 1. Attempts to load a local development build (`./index.<target>.node`) when present.
 2. Falls back to the matching optional dependency `@amamo/mdx-<target>` and checks that its `package.json` version matches `@amamo/mdx` exactly.

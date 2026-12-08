@@ -144,7 +144,7 @@ jobs:
         shell: bash
         run: |
           test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-          node scripts/check-artifacts.mjs npm
+          node scripts/check-artifacts.ts npm
           pnpm exec napi prepublish -t npm --no-gh-release --dry-run
       - name: Dry-run every package
         shell: bash

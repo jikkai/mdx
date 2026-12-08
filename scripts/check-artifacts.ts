@@ -2,6 +2,15 @@ import { createRequire } from 'node:module'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { pathToFileURL } from 'node:url'
+
+interface INativePackage {
+  main?: string
+  name?: string
+  repository?: {
+    url?: string
+  }
+}
 
 const targets = [
   'darwin-arm64',
@@ -14,15 +23,16 @@ const targets = [
 ]
 
 if (process.argv[2] === '--local') {
-  const loader = path.resolve(process.argv[3] ?? 'native.cjs')
-  createRequire(import.meta.url)(loader)
+  const entry = path.resolve(process.argv[3] ?? 'dist/native.js')
+  await import(pathToFileURL(entry).href)
   const target = localTarget()
-  await readFile(path.join(path.dirname(loader), `index.${target}.node`))
-  console.log(JSON.stringify({ loader, target }))
+  const root = path.resolve(path.dirname(entry), '..')
+  createRequire(import.meta.url)(path.join(root, `index.${target}.node`))
+  console.log(JSON.stringify({ entry, target }))
 } else {
   const rootPackage = JSON.parse(
     await readFile(new URL('../package.json', import.meta.url), 'utf8'),
-  )
+  ) as INativePackage
   const configuredRepository = rootPackage.repository?.url
   const expectedRepository = process.env.GITHUB_REPOSITORY
     ? `${process.env.GITHUB_SERVER_URL ?? 'https://github.com'}/${process.env.GITHUB_REPOSITORY}`
@@ -47,7 +57,7 @@ if (process.argv[2] === '--local') {
         readFile(path.join(directory, 'package.json'), 'utf8'),
         readdir(directory),
       ])
-      const pkg = JSON.parse(packageSource)
+      const pkg = JSON.parse(packageSource) as INativePackage
       const expectedBinding = `index.${target}.node`
       const bindings = files.filter((file) => file.endsWith('.node'))
       if (
@@ -64,13 +74,15 @@ if (process.argv[2] === '--local') {
   console.log(JSON.stringify({ directory: artifactDirectory, targets }))
 }
 
-function localTarget() {
+function localTarget(): string {
   if (process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch)) {
     return `darwin-${process.arch}`
   }
   if (process.platform === 'win32' && process.arch === 'x64') return 'win32-x64-msvc'
   if (process.platform === 'linux' && ['arm64', 'x64'].includes(process.arch)) {
-    const report = process.report?.getReport()
+    const report = process.report?.getReport() as
+      | { header?: { glibcVersionRuntime?: string } }
+      | undefined
     const libc = report?.header?.glibcVersionRuntime ? 'gnu' : 'musl'
     return `linux-${process.arch}-${libc}`
   }

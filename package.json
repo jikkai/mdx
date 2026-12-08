@@ -13,7 +13,6 @@
     "dist/*.cjs",
     "dist/*.d.ts",
     "dist/*.js",
-    "native.cjs",
     "native.d.ts",
     "LICENSE",
     "README.md"
@@ -47,7 +46,7 @@
     "prepublishOnly": "napi prepublish -t npm --no-gh-release",
     "test": "pnpm run build && vitest run src/__tests__",
     "test:rust": "cargo test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.scripts.json",
     "check": "pnpm run format:check && pnpm run lint && pnpm run check:rust && pnpm run check:npm && pnpm run check:docs",
     "check:docs": "pnpm --filter @amamo/mdx-docs types:check && pnpm --filter @amamo/mdx-docs build",
     "check:npm": "pnpm run typecheck && pnpm run test",

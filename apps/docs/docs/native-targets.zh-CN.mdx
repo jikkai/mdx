@@ -22,7 +22,7 @@ Linux 下通过检查 `process.report.getReport().header.glibcVersionRuntime` �
 
 ## 加载顺序与错误码
 
-`createCompiler()` 阶段仅执行配置归一化与可选的 Shiki 初始化；直到首次调用 `build()`、`transform()` 或 `remove()` 时，`native.cjs` 才会按以下顺序加载原生绑定：
+`createCompiler()` 阶段仅执行配置归一化与可选的 Shiki 初始化；直到首次调用 `build()`、`transform()` 或 `remove()` 时，`src/native.ts` 中的绑定加载器才会按以下顺序加载原生绑定：
 
 1. 优先尝试加载本地开发构建产物 `./index.<target>.node`；
 2. 回退加载可选依赖 `@amamo/mdx-<target>`，并严格校验其 `package.json` 版本与 `@amamo/mdx` 根包一致。
