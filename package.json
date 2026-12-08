@@ -1,6 +1,6 @@
 {
   "name": "@amamo/mdx",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A native MDX content compiler with Vite and Next adapters",
   "homepage": "https://jikkai.github.io/mdx/",
   "license": "MIT",
