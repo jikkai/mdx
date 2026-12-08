@@ -1,12 +1,21 @@
+mod abbreviations;
+mod alerts;
 mod cache;
 mod config;
+mod containers;
 mod content;
 mod definition_lists;
 mod document;
+mod escape;
+mod figures;
 mod hast;
+mod inline_marks;
+mod links;
 mod manifest;
 mod math;
 mod ruby;
+mod smartypants;
+mod wiki_links;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

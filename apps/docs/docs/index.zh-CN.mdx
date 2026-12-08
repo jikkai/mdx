@@ -1,57 +1,84 @@
 ---
-description: 通过一条原生编译流水线，将可信 MDX 编译成适配可配置 JSX runtime 的 JavaScript 模块、集合元数据和确定性的 JSON manifest。
+description: 基于 Rust + TypeScript 的原生 MDX 内容编译器，输出 JSX 模块、目录、结构化检索数据、强类型注册表与确定性 JSON manifest。
 ---
 
-# 一个原生 MDX 内容编译器
+# `@amamo/mdx`
 
-给 `@amamo/mdx` 一个 MDX 目录和一份 Zod object schema。一次构建会先把 schema 转成 JSON
-Schema，再校验 frontmatter、按配置的 JSX runtime（默认 React）编译每篇文档、使用 Shiki
-高亮围栏代码块，并写出集合注册表、配套声明和你配置的 manifest。
+`@amamo/mdx` 将 MDX 文档目录编译为适配可配置 JSX runtime（默认为 React）的标准 JavaScript 模块。核心由 Rust N-API 原生绑定（`markdown-rs`、`mdxjs`、`swc_core`、`jsonschema`、`ratex`、`zstd`）驱动，语法高亮留在 JavaScript 侧以复用官方 Shiki 主题、语言包与转换器。
 
 <InstallTabs packageName="@amamo/mdx" />
 
-## 选择入口
+## 核心能力
 
-| 我想……                 | 从这里开始                         |
-| ---------------------- | ---------------------------------- |
-| 在 Vite 应用中编译内容 | [Vite 8](/zh-CN/vite/)             |
-| 在 Next 应用中导入 MDX | [Next 16](/zh-CN/next/)            |
-| 用自己的脚本驱动构建   | [编译器 API](/zh-CN/compiler-api/) |
-| 查看所有配置默认值     | [配置参考](/zh-CN/configuration/)  |
+<CardGrid>
+  <Card title="Schema 校验集合">
+    使用 `z.object(...)` 定义 frontmatter 结构。构建期由 Rust 按 JSON Schema Draft 2020-12
+    注入默认值并完成校验。
+  </Card>
+  <Card title="23 项可选 Markdown 扩展">
+    支持细粒度 GFM 开关、行内语义标记（高亮、上下标、剧透、着重号、注音、缩写、SmartyPants）、
+    块级结构（Alerts、围栏容器、定义列表、图文块）、WikiLinks、标题锚点、外链增强与 RaTeX 数学 SVG。
+  </Card>
+  <Card title="完整的模块导出">
+    每篇编译产物都导出 `default`、`frontmatter`、`toc` 与 `structuredData`，并可按需启用
+    `readingTime` 与 `lastModified`。
+  </Card>
+  <Card title="Vite 8、Next 16 与直接 API">
+    Vite 插件、Next Turbopack/Webpack loader 与 Node 构建脚本共用同一套编译核心与 BLAKE3 + Zstd
+    持久化缓存。
+  </Card>
+</CardGrid>
 
-## 一篇文档如何通过流水线
+## 快速导览
+
+| 我想……                       | 推荐阅读                                         |
+| ---------------------------- | ------------------------------------------------ |
+| 从零搭建第一个内容集合       | [快速开始](/zh-CN/getting-started/)              |
+| 查阅全部配置项与默认值       | [配置参考](/zh-CN/configuration/)                |
+| 学习扩展语法、输出与样式契约 | [Markdown 扩展语法](/zh-CN/markdown-extensions/) |
+| 接入 Vite 8                  | [Vite 8](/zh-CN/vite/)                           |
+| 接入 Next 16                 | [Next 16](/zh-CN/next/)                          |
+| 在脚本中编程调用编译器       | [编译器 API](/zh-CN/compiler-api/)               |
+| 查看支持的 OS / CPU 二进制   | [原生目标](/zh-CN/native-targets/)               |
+
+## 编译流水线
 
 ```text
 MDX 源码 + 配置
-  -> TypeScript：Zod 转 JSON Schema、发现文件、串行化操作
-  -> Rust：YAML、JSON Schema、MDX 树、媒体、派生字段
-  -> JavaScript：Shiki 官方主题、语法和引擎
-  -> Rust：高亮模块、已校验元数据、manifest 投影、缓存记录
-  -> TypeScript：collections.mjs、collections.d.mts、index.json、manifest
+  -> TypeScript：normalizeConfig（Zod 转 JSON Schema、冲突校验与纯数据检查）、发现内容文件
+  -> Rust：拆分并校验 YAML frontmatter -> mdxjs MDAST
+           -> ruby、缩写提取、headingIds / toc / structuredData、readingTime、hardBreaks
+           -> HAST：alerts、containers、definitionLists、figures、wikiLinks、行内标记、缩写、smartypants
+           -> 脚注命名空间、RaTeX 静态 SVG 公式、相对媒体静态导入、标题锚点、外链属性
+  -> JavaScript：Shiki 高亮（@shikijs/transformers）
+  -> Rust：注入高亮 HAST -> SWC JSX 改写 -> 输出 JS 模块 -> BLAKE3 / Zstd 缓存记录
+  -> TypeScript：写出 collections.mjs、collections.d.mts、index.json 与自定义 manifest
 ```
 
-Rust 负责解析、校验、MDX 编译、manifest 投影和持久化记录。Shiki 留在 JavaScript 侧；它生成
-的 HAST 经校验并注入后，Rust 才输出最终模块。直接 API、Vite 插件和 Next 包装器共用这套实现，
-但每个编译器或适配器实例都有自己的状态。
+Rust 负责解析、schema 校验、Markdown/MDX AST 转换、RaTeX 公式排版、manifest 投影与缓存持久化；Shiki 保留在 JavaScript 侧，以便直接使用官方内置主题、语言文法、transformer 与正则引擎。
 
-## 一次构建会得到什么
+## 构建产物
 
-- 每个被导入的 MDX 文档都有一个 JavaScript 模块，并导出 `frontmatter` 和已启用的派生字段。
-- `collections.mjs`：包含文档元数据和延迟源码 import 的确定性注册表。
-- `collections.d.mts`：集合注册表的配套声明产物。
-- 可选 JSON manifest：支持显式字段投影、排序，以及数组或以键组织的对象输出。
-- BLAKE3 寻址的缓存记录：未变化的文档可以跳过原生编译和 Shiki。
+一次完整构建会生成：
 
-Markdown 写出的相对媒体 URL 会在全新编译通过 root 检查后变成静态 import。手写的 MDX JSX
-仍会作为 MDX 的一部分编译，但其中的媒体属性不会被重写。
+- **单文档 ES 模块**：可渲染 JSX 组件（`default`）以及 `frontmatter`、`toc`、`structuredData` 与启用的 `derived` 导出。
+- **`collections.mjs` 与 `collections.d.mts`**：按确定性顺序排列的集合元数据与延迟 `load()` 导入函数。
+- **`index.json`**：供 Next loader 校验与读取缓存的带版本号索引文件。
+- **自定义 JSON manifest**：支持字段投影、多级排序、数组或按键映射的对象输出。
+- **持久化缓存条目**：按 BLAKE3 寻址的编译记录，4 KiB 至 64 MiB 范围内自动采用 Zstd 压缩。
 
-## 有意保留的边界
+Markdown 语法中书写的相对媒体 URL（包括 `<figure>` 中的图片）会相对当前文档路径解析、校验不越出 `root` 后重写为静态 ES 导入；手写的 JSX 元素（如 `<img src="./local.png" />`）保持原样，不作媒体重写。
 
-- **只接受可信内容。** MDX 编译模块在被 import 或渲染时可以执行 JavaScript。Schema 校验
-  不是沙箱。
-- **这是构建期编译器，不是运行时。** 宿主使用配置的 JSX runtime import 或渲染输出模块。
-- **配置只能是纯数据。** 配置值加载后，函数、类实例、symbol、访问器、循环引用和非有限数字
-  都会被拒绝。
-- **只支持原生目标。** 不提供 JavaScript 或 WASI 回退，详见[原生目标](/zh-CN/native-targets/)。
+## 设计边界
 
-继续阅读[快速开始](/zh-CN/getting-started/)，完成第一篇文档的编译。
+<Callout title="仅限可信内容" variant="warning">
+  MDX 文档中允许编写 JavaScript import、表达式和 JSX 组件，编译产出会直接在宿主应用中执行。
+  Frontmatter Schema 校验不是安全沙箱。
+</Callout>
+
+- **构建期编译器，而非浏览器运行时**：所有解析、扩展改写与公式排版均在构建期或开发服务器完成，不向浏览器下发 Markdown 解析器或数学字体包。
+- **纯数据配置约束**：除集合的 Zod schema（`IFrontmatterSchema`）外，配置对象不得包含函数、symbol、类实例、访问器、循环引用、`undefined` 或非有限数值。
+- **仅支持原生目标**：包内不包含 JavaScript 或 WASI 回退实现，详见[原生目标](/zh-CN/native-targets/)。
+- **单文件确定性扩展**：所有可选 Markdown 扩展均仅依赖 `(config, file, source)`，确保单文件增量编译、Vite HMR 与 BLAKE3 缓存互相独立。
+
+继续阅读[快速开始](/zh-CN/getting-started/)，完成第一篇文档的构建。

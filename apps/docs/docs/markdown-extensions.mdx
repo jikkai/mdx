@@ -1,0 +1,638 @@
+---
+description: Syntax, rendered HTML/JSX output, escaping rules, component overrides, and styling hooks for every optional Markdown extension in @amamo/mdx.
+---
+
+import sineWave from './assets/sine-wave.png'
+import sine from './assets/sine.svg'
+import period from './assets/period.svg'
+import identity from './assets/identity.svg'
+
+# Markdown extensions
+
+`@amamo/mdx` pairs `markdown-rs` / `mdxjs` with a deterministic Rust MDAST/HAST pipeline. Every syntax extension under `mdx.extensions` (plus `mdx.math`) is independently configurable, conflict-free with MDX JSX/expressions, and emits clean semantic HTML without inline styles.
+
+All newly generated HTML tags are standard HAST `Element` nodes compiled through `_components.<tag>`. You can style them with CSS **or** replace any tag (`mark`, `ins`, `sub`, `sup`, `abbr`, `figure`, `dl`, `dt`, `dd`, `details`, `summary`, `a`, `ruby`, `rt`, etc.) via `<Post components={{ ... }} />` or `providerImportSource`.
+
+---
+
+## GFM fine-grained toggles [#gfm]
+
+When `mdx.gfm` is `true` (default), all five GFM constructs start enabled and can be overridden individually:
+
+```ts
+mdx: {
+  gfm: true,
+  extensions: {
+    autolinkLiterals: true,
+    footnotes: true,
+    strikethrough: true,
+    singleTildeStrikethrough: false, // keep ~~del~~ without hijacking 10~20
+    tables: true,
+    taskLists: true,
+  },
+}
+```
+
+- **`autolinkLiterals`**: Links bare URLs (`https://example.com`) and email addresses.
+- **`strikethrough` & `singleTildeStrikethrough`**:
+  - `strikethrough: false` disables both `~a~` and `~~a~~`.
+  - `singleTildeStrikethrough: false` limits `<del>` to double tildes (`~~a~~`), preventing `10~20` or `A~B` from turning into strikethrough.
+  - Defaults to `!subscripts`. Enabling both `subscripts: true` and `singleTildeStrikethrough: true` throws `AMAMO_CONFIG_INVALID`.
+- **`tables`**: Pipe tables (`| a | b |`). Structural newline text nodes inside table elements are stripped to avoid React hydration warnings.
+- **`taskLists`**: `- [ ] Todo` and `- [x] Done` checkbox lists.
+- **`footnotes`**: `Reference[^id]` and `[^id]: Definition`. Generated IDs (`fn-<hash>-<id>`, `fnref-<hash>-<id>`, `footnote-label-<hash>`) are namespaced per document by BLAKE3 hash of `collection/key`.
+
+```text
+See https://example.com for the ~~draft~~ final schedule.[^date]
+
+| Session | Time |
+| --- | --- |
+| Review | 10:00 |
+
+- [x] Send the agenda
+- [ ] Record the meeting
+
+[^date]: All times are local.
+```
+
+<LivePreview className="extension-preview">
+See https://example.com for the ~~draft~~ final schedule.[^date]
+
+| Session | Time  |
+| ------- | ----- |
+| Review  | 10:00 |
+
+- [x] Send the agenda
+- [ ] Record the meeting
+
+[^date]: All times are local.
+
+</LivePreview>
+
+With `singleTildeStrikethrough: true`, `~draft~` also renders as <del>draft</del>.
+
+---
+
+## Inline semantic extensions
+
+All inline extensions respect backslash escapes (`\==`), HTML character references (`&#61;`), inline code, fenced code blocks, math expressions, `<script>`/`<style>`/`<svg>`/`<rt>`, and autolink URLs.
+
+### `mark` Highlights [#mark]
+
+Enable with `mdx.extensions.mark: true`.
+
+```text
+==important **bold** text==
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <mark>
+      important <strong>bold</strong> text
+    </mark>
+  </p>
+</LivePreview>
+
+- Requires exact double `==` delimiters (`===` is ignored) with non-whitespace inner edges.
+- Output: `<mark>important <strong>bold</strong> text</mark>`.
+
+### `inserted` Inserted text [#inserted]
+
+Enable with `mdx.extensions.inserted: true`.
+
+```text
+++newly added **clause**++
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <ins>
+      newly added <strong>clause</strong>
+    </ins>
+  </p>
+</LivePreview>
+
+- Requires exact double `++` delimiters with non-whitespace inner edges.
+- Ignores technical tokens such as `C++`, `G++`, `C++11`, `C++20`, and `i++ + j++` (delimiters cannot open or close between ASCII alphanumeric characters).
+- Output: `<ins>newly added <strong>clause</strong></ins>`.
+
+### `superscripts` and `subscripts` Superscripts and subscripts [#superscripts]
+
+Enable with `mdx.extensions.superscripts: true` and/or `mdx.extensions.subscripts: true`.
+
+```text
+Water is H~2~O, area is x^2^, nested 2^x~i~^, escaped space x^a\ b^.
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    Water is H<sub>2</sub>O, area is x<sup>2</sup>, nested 2
+    <sup>
+      x<sub>i</sub>
+    </sup>
+    , escaped space x<sup>a b</sup>.
+  </p>
+</LivePreview>
+
+- Matches single `^` or `~` delimiters (`^^` and `~~` are ignored even when `strikethrough` is off).
+- Disallows unescaped whitespace or line breaks inside a span so `2^3 and 2^4` or `[^a] and [^b]` remain literal. Use `\ ` for an intentional space.
+- Output: `<sup>...</sup>` and `<sub>...</sub>`.
+
+### `spoiler` Spoiler / redacted text [#spoiler]
+
+Enable with `mdx.extensions.spoiler: true`.
+
+```text
+||hidden **spoiler** with ==mark==||
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+      hidden <strong>spoiler</strong> with <mark>mark</mark>
+    </span>
+  </p>
+</LivePreview>
+
+Hover over or focus the concealed text to reveal it.
+
+- Requires exact double `||` delimiters with non-whitespace inner edges (so `A || B || C` stays literal).
+- Output: `<span class="amamo-spoiler" data-spoiler="" tabindex="0">...</span>`.
+
+### `emphasisDots` CJK emphasis dots [#emphasisdots]
+
+Enable with `mdx.extensions.emphasisDots: true`.
+
+```text
+ここは《《重点》》であり、｜華燭《かしょく》と《《**太字**》》も共存できます。
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    ここは
+    <span className="amamo-emphasis-dots" data-emphasis-dots="">
+      重点
+    </span>
+    であり、
+    <ruby lang="ja">
+      華燭<rt>かしょく</rt>
+    </ruby>
+    と
+    <span className="amamo-emphasis-dots" data-emphasis-dots="">
+      <strong>太字</strong>
+    </span>
+    も共存できます。
+  </p>
+</LivePreview>
+
+- Matches single-line paired `《《...》》` whose inner content contains neither `《` nor `》`.
+- Preserves ordinary book titles (`《紅楼夢》`) and nested title spans (`《《紅楼夢》と《西遊記》》`).
+- Output: `<span class="amamo-emphasis-dots" data-emphasis-dots="">...</span>`.
+
+### `ruby` Aozora ruby [#ruby]
+
+Enable with `mdx.extensions.ruby: true` or `{ lang: 'ja' }`.
+
+```text
+｜華燭《かしょく》と**｜咳き上ぐ《せきあぐ》**
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <ruby lang="ja">
+      華燭<rt>かしょく</rt>
+    </ruby>
+    と**
+    <ruby lang="ja">
+      咳き上ぐ<rt>せきあぐ</rt>
+    </ruby>
+    **
+  </p>
+</LivePreview>
+
+- Converts Aozora-style `｜base《reading》` inside prose, emphasis, tables, and footnotes.
+- Skips code, `<pre>`, `<ruby>`, `<rt>`, `<script>`, `<style>`, autolink URLs, and malformed/multiline spans.
+- Output: `<ruby lang="ja">華燭<rt>かしょく</rt></ruby>` (omits `lang` when not configured).
+
+### `abbreviations` Abbreviations [#abbreviations]
+
+Enable with `abbreviations: true` or `{ definitions: { CSS: 'Cascading Style Sheets' } }`.
+
+```text
+*[HTML]: HyperText Markup Language
+*[HTML5]: HTML Version 5
+
+HTML and HTML5 are styled with CSS.
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <abbr title="HyperText Markup Language">HTML</abbr> and{' '}
+    <abbr title="HTML Version 5">HTML5</abbr> are styled with{' '}
+    <abbr title="Cascading Style Sheets">CSS</abbr>.
+  </p>
+</LivePreview>
+
+- Definition lines (`*[TERM]: Expansion`) are stripped in MDAST before `readingTime` and `structuredData` are computed.
+- Per-document definitions override matching keys in `abbreviations.definitions`.
+- Matches longest-term-first (`HTML5` before `HTML`) with ASCII word-boundary checks (`XHTML` is skipped while CJK terms match directly).
+- Output: `<abbr title="HyperText Markup Language">HTML</abbr>`.
+
+### `smartypants` Typographic punctuation [#smartypants]
+
+Enable with `smartypants: true` or `{ quotes: true, dashes: 'oldschool', ellipses: true }`.
+
+```text
+"Hello," she said -- in the '90s --- don't stop... "*nested*"!
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
+  </p>
+</LivePreview>
+
+- `quotes`: Straight `"` and `'` become curly quotes (`“` `”` `‘` `’`), handling contractions (`don't`), decades (`'90s`), possessives (`dogs'`), and cross-node emphasis (`"*nested*"`).
+- `dashes`: `'oldschool'` maps `---` → `—` and `--` → `–`; `'inverted'` swaps them; `false` disables dash conversion.
+- `ellipses`: `...` → `…`.
+
+---
+
+## Block extensions
+
+### `alerts` GitHub Alerts & foldable callouts [#alerts]
+
+Enable with `alerts: true` or `{ types: [...], foldable: true }`.
+
+```text
+> [!NOTE]
+> Useful information users should know even when skimming.
+
+> [!TIP] Custom **Title**
+> Supports inline Markdown in the title and multiple blocks below.
+
+> [!WARNING]- Collapsed by default
+> Uses native `<details>` and `<summary>`.
+
+> [!CAUTION]+ Expanded by default
+> Opens initially with the `open` attribute.
+```
+
+<LivePreview className="extension-preview">
+  <div className="amamo-alert amamo-alert-note" data-alert="note">
+    <p className="amamo-alert-title" data-alert-title="">
+      Note
+    </p>
+    <p>Useful information users should know even when skimming.</p>
+  </div>
+  <div className="amamo-alert amamo-alert-tip" data-alert="tip">
+    <p className="amamo-alert-title" data-alert-title="">
+      Custom <strong>Title</strong>
+    </p>
+    <p>Supports inline Markdown in the title and multiple blocks below.</p>
+  </div>
+  <details className="amamo-alert amamo-alert-warning" data-alert="warning">
+    <summary className="amamo-alert-title" data-alert-title="">
+      Collapsed by default
+    </summary>
+    <p>
+      Uses native <code>{'<details>'}</code> and <code>{'<summary>'}</code>.
+    </p>
+  </details>
+  <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
+    <summary className="amamo-alert-title" data-alert-title="">
+      Expanded by default
+    </summary>
+    <p>
+      Opens initially with the <code>open</code> attribute.
+    </p>
+  </details>
+</LivePreview>
+
+- **Strictly case-sensitive**: Markers must be uppercase (`[!NOTE]`); `[!note]` and `[!Note]` stay standard `<blockquote>` blocks.
+- Uses `<p>` or `<summary>` for titles rather than `<h2>`–`<h6>`, keeping `toc` clean.
+- Non-foldable output:
+
+```html
+<div class="amamo-alert amamo-alert-note" data-alert="note">
+  <p class="amamo-alert-title" data-alert-title="">Note</p>
+  <p>Useful information users should know even when skimming.</p>
+</div>
+```
+
+- Foldable output (`-` collapsed, `+` expanded with `open`):
+
+```html
+<details class="amamo-alert amamo-alert-warning" data-alert="warning">
+  <summary class="amamo-alert-title" data-alert-title="">Collapsed by default</summary>
+  <p>Uses native &lt;details&gt; and &lt;summary&gt;.</p>
+</details>
+```
+
+### `containers` Fenced containers [#containers]
+
+Enable with `containers: true` or `{ names: ['note', 'warning', 'details'] }`.
+
+```text
+::::note Optional **Title**
+Supports lists, alerts, definition lists, code blocks, and JSX.
+
+:::details Nested expandable section
+Use more colons on outer fences to nest arbitrarily deep.
+:::
+::::
+```
+
+<LivePreview className="extension-preview">
+  <div className="amamo-container amamo-container-note" data-container="note">
+    <p className="amamo-container-title" data-container-title="">
+      Optional <strong>Title</strong>
+    </p>
+    <p>Supports lists, alerts, definition lists, code blocks, and JSX.</p>
+    <details className="amamo-container amamo-container-details" data-container="details">
+      <summary className="amamo-container-title" data-container-title="">
+        Nested expandable section
+      </summary>
+      <p>Use more colons on outer fences to nest arbitrarily deep.</p>
+    </details>
+  </div>
+</LivePreview>
+
+- Opening fence: `N >= 3` colons + optional space + container name + optional rich-text title.
+- Closing fence: `M >= N` colons on its own line. Unclosed fences fall back to plain `<p>`.
+- Code fences inside containers never prematurely close an outer container.
+- `:::details` renders `<details data-container="details">` with `<summary data-container-title="">` (default `"Details"`).
+- Other names render `<div data-container="<name>">` plus an optional `<p data-container-title="">`.
+
+### `definitionLists` Definition lists [#definitionlists]
+
+Enable with `mdx.extensions.definitionLists: true`.
+
+```text
+Term A
+Term B
+: First definition
+  Indented continuation line
+: Second definition
+
+Loose Term
+
+: Loose definition
+```
+
+<LivePreview className="extension-preview">
+  <dl>
+    <div>
+      <dt>Term A</dt>
+      <dt>Term B</dt>
+      <dd>First definition Indented continuation line</dd>
+      <dd>Second definition</dd>
+    </div>
+  </dl>
+  <dl>
+    <div>
+      <dt>Loose Term</dt>
+      <dd>Loose definition</dd>
+    </div>
+  </dl>
+</LivePreview>
+
+- Output: `<dl><div><dt>Term A</dt><dt>Term B</dt><dd>First definition ...</dd><dd>Second definition</dd></div></dl>`.
+- Blank lines start a new `<dl>`; tight groups stay inside one `<dl>`.
+
+### `figures` Implicit figures [#figures]
+
+Enable with `figures: true` or `{ caption: 'title-or-alt' | 'title' | 'alt' }`.
+
+```text
+[![A sine wave from zero to two pi](./assets/sine-wave.png "One period of the sine function")](./assets/sine-wave.png)
+```
+
+<LivePreview className="extension-preview">
+  <figure>
+    <a href={sineWave}>
+      <img src={sineWave} alt="A sine wave from zero to two pi" />
+    </a>
+    <figcaption>One period of the sine function</figcaption>
+  </figure>
+</LivePreview>
+
+- Wraps paragraphs whose sole non-whitespace child is a Markdown `<img>` (or `<a><img /></a>`) when the configured caption is non-empty.
+- Leaves decorative images (`![](...)`) and authored JSX `<img />` unwrapped.
+- Runs **before** relative media rewriting, so `./assets/sine-wave.png` inside `<figure>` still becomes a static ES import.
+
+---
+
+## Links & headings
+
+### `headingIds` Heading IDs & custom IDs [#headingids]
+
+Enable with `mdx.extensions.headingIds: true` (auto-enabled with `autolinkHeadings`).
+
+```text
+## Route *Planning* [#route]
+
+## 路线 规划
+
+[Jump to Route Planning](#route)
+```
+
+<LivePreview className="extension-preview">
+  <h2 id="route">
+    Route <em>Planning</em>
+  </h2>
+  <h2 id="路线-规划">路线 规划</h2>
+  <p>
+    <a href="#route">Jump to Route Planning</a>
+  </p>
+</LivePreview>
+
+- Derives GitHub-compatible lowercase Unicode slugs (`#route-planning`, `#路线-规划`), deduplicates with `-1`, `-2`, ..., and strips trailing `[#custom-id]` overrides.
+- Populates `toc` (`Array<{ depth, url, title }>`) and updates `structuredData` heading links.
+
+### `autolinkHeadings` Autolink headings [#autolinkheadings]
+
+Enable with `autolinkHeadings: true` or `{ behavior: 'append' | 'prepend' | 'wrap', label: '#' }`.
+
+```text
+### Field notes
+```
+
+<LivePreview className="extension-preview">
+  <div className="anchor-examples">
+    <div>
+      <code>append</code>
+      <h3 id="append-example">
+        Field notes
+        <a href="#append-example" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
+          #
+        </a>
+      </h3>
+    </div>
+    <div>
+      <code>prepend</code>
+      <h3 id="prepend-example">
+        <a
+          href="#prepend-example"
+          className="amamo-heading-anchor"
+          aria-hidden="true"
+          tabIndex={-1}
+        >
+          #
+        </a>
+        Field notes
+      </h3>
+    </div>
+    <div>
+      <code>wrap</code>
+      <h3 id="wrap-example">
+        <a href="#wrap-example" className="amamo-heading-anchor">
+          Field notes
+        </a>
+      </h3>
+    </div>
+  </div>
+</LivePreview>
+
+- `append` (default): appends `<a href="#route" class="amamo-heading-anchor" aria-hidden="true" tabindex="-1">#</a>`.
+- `prepend`: inserts the marker anchor before heading children.
+- `wrap`: wraps heading content in `<a href="#route" class="amamo-heading-anchor">...</a>` (skips headings that already contain an `<a>`).
+- Injected **after** `toc` captures clean heading titles.
+
+### `externalLinks` External links [#externallinks]
+
+Enable with `externalLinks: true` or `{ protocols: ['http', 'https'], rel: ['noopener', 'noreferrer'], target: '_blank' }`.
+
+```text
+[CommonMark](https://commonmark.org/)
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
+      CommonMark
+    </a>
+  </p>
+</LivePreview>
+
+- Targets Markdown links matching `protocols` or protocol-relative `//` URLs.
+- Preserves existing `target` attributes, deduplicates `rel` tokens, and skips authored JSX `<a>`.
+
+### `wikiLinks` WikiLinks [#wikilinks]
+
+Enable with `wikiLinks: true` or `{ basePath: '/', slugify: 'github' | 'preserve', suffix: '' }`.
+
+```text
+See [[Getting Started|the **setup guide**]] and [[#route|route planning]].
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    See{' '}
+    <a href="../getting-started/" data-wikilink="Getting Started">
+      the <strong>setup guide</strong>
+    </a>{' '}
+    and{' '}
+    <a href="#route" data-wikilink="#route">
+      route planning
+    </a>
+    .
+  </p>
+</LivePreview>
+
+- Single-file deterministic resolution (`basePath` + slugified segments + `suffix` + `#slug(fragment)`), preserving per-file BLAKE3 caching and Vite HMR.
+- Supports `\|` inside GFM tables (`| [[Page\|Alias]] |`).
+- Ignores embeds (`![[file]]`), empty targets, `..` traversal, and URL schemes (`javascript:`, `http:`).
+- The preview uses `basePath: "/", suffix: "/"` to link to the setup guide.
+
+---
+
+## Math & hard breaks
+
+### `math` RaTeX math
+
+Enable with `mdx.math: {}`. It renders inline `$x$` and display `$$...$$` into self-contained `<svg>` elements inside `.amamo-math-inline` / `.amamo-math-display` wrappers with `role="math"`, `aria-label`, and `currentColor` inheritance.
+
+```text
+The curve $y=\sin x$ repeats every $2\pi$.
+
+$$
+\sin^2 x + \cos^2 x = 1
+$$
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    The curve{' '}
+    <span className="formula-inline" role="math" aria-label="y=\sin x">
+      <img src={sine} alt="" />
+    </span>{' '}
+    repeats every{' '}
+    <span className="formula-inline" role="math" aria-label="2\pi">
+      <img src={period} alt="" />
+    </span>
+    .
+  </p>
+  <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
+    <img src={identity} alt="" />
+  </div>
+</LivePreview>
+
+### `hardBreaks` Hard breaks
+
+Enable with `mdx.hardBreaks: true`. It converts newlines inside Markdown text nodes into `<br>` while preserving source positions for escape tracking across all extensions.
+
+```text
+Platform 2
+Northbound train
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    Platform 2<br />
+    Northbound train
+  </p>
+</LivePreview>
+
+---
+
+## Styling hooks
+
+Aside from RaTeX's baseline alignment and overflow wrapper on `.amamo-math-*`, extensions emit **zero inline styles**. Target these semantic elements and hooks in your CSS:
+
+| Extension          | Element(s)                 | CSS / `data-*` hooks                                                    |
+| ------------------ | -------------------------- | ----------------------------------------------------------------------- |
+| `mark`             | `<mark>`                   | `mark`                                                                  |
+| `inserted`         | `<ins>`                    | `ins`                                                                   |
+| `superscripts`     | `<sup>`                    | `sup`                                                                   |
+| `subscripts`       | `<sub>`                    | `sub`                                                                   |
+| `abbreviations`    | `<abbr>`                   | `abbr[title]`                                                           |
+| `ruby`             | `<ruby>`, `<rt>`           | `ruby`, `ruby[lang]`, `rt`                                              |
+| `spoiler`          | `<span>`                   | `.amamo-spoiler`, `[data-spoiler]`                                      |
+| `emphasisDots`     | `<span>`                   | `.amamo-emphasis-dots`, `[data-emphasis-dots]`                          |
+| `alerts`           | `<div>` / `<details>`      | `.amamo-alert-<type>`, `[data-alert]`, `[data-alert-title]`             |
+| `containers`       | `<div>` / `<details>`      | `.amamo-container-<name>`, `[data-container]`, `[data-container-title]` |
+| `definitionLists`  | `<dl>`, `<dt>`, `<dd>`     | `dl > div > dt + dd`                                                    |
+| `figures`          | `<figure>`, `<figcaption>` | `figure > figcaption`                                                   |
+| `autolinkHeadings` | `<a>`                      | `.amamo-heading-anchor`                                                 |
+| `wikiLinks`        | `<a>`                      | `a[data-wikilink]`                                                      |
+| `footnotes`        | `<section>`, `<a>`         | `[data-footnotes]`, `[data-footnote-ref]`, `[data-footnote-backref]`    |
+
+`spoiler` spans also include `tabIndex="0"` so keyboard users can focus and reveal redacted text via `:focus-visible` in CSS.
+
+---
+
+## Deliberately excluded syntax
+
+These idioms collide with MDX's `{expression}` / `<JSX>` grammar or break single-file incremental compilation:
+
+| Syntax                        | Conflict / reason                              | Recommended in MDX               |
+| ----------------------------- | ---------------------------------------------- | -------------------------------- |
+| `{#id .class}` / `[text]{.c}` | Collides with MDX `{expression}`               | `[#id]` on headings or JSX props |
+| CriticMarkup `{++a++}`        | Collides with MDX `{expression}`               | `++a++`, `~~d~~`, `==h==`        |
+| `:directive[label]{attrs}`    | Collides with colons and `{expression}`        | `:::name Title` or JSX component |
+| `!!! note` indented boxes     | Relies on 4-space indentation disabled in MDX  | `> [!NOTE]` or `:::note`         |
+| `![[embedded-note]]`          | Cross-file inlining breaks single-file caching | `import Note from './note.mdx'`  |
+| `<-` / `<->` arrows           | Leading `<` triggers JSX tag parsing           | Unicode `←` / `↔`                |
+| `__underline__`               | Reserved for `<strong>` in CommonMark          | `<u>text</u>`                    |
+| `++Key++` / `[[Key]]` kbd     | Collides with `inserted` and `wikiLinks`       | `<kbd>Ctrl+C</kbd>`              |

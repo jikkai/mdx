@@ -1,14 +1,12 @@
 ---
-description: Build a complete content set, apply incremental updates, inspect results, and dispose compiler resources.
+description: Drive full builds and incremental updates with createCompiler, inspect compiled module exports, and handle structured diagnostics.
 ---
 
 # Compiler API
 
-Use `createCompiler` when your own script or build system should own the lifecycle. Vite and Next
-share the same compiler behavior, but each created instance keeps its own records, queue, and
-highlighter.
+Use `createCompiler` when your own Node.js script, CLI, or custom bundler integration should own the compilation lifecycle. `@amamo/mdx/vite` and `@amamo/mdx/next` build on top of the exact same compiler implementation, with each instance owning its own in-memory record map, operation queue, and Shiki renderer.
 
-## Create and close a compiler
+## Lifecycle
 
 ```ts
 import { createCompiler } from '@amamo/mdx'
@@ -24,8 +22,7 @@ try {
 }
 ```
 
-Creation normalizes the config and initializes Shiki when highlighting is enabled. The native
-binding is loaded on the first `build()` or `transform()` that needs a native batch.
+`createCompiler(config)` normalizes and validates the configuration synchronously (converting Zod schemas to JSON Schema and validating extension options) without initializing Rust yet. The native N-API addon loads lazily on the first `build()`, `transform()`, or `remove()` call that crosses into Rust, and Shiki initializes on the first batch containing code blocks when highlighting is enabled.
 
 ```ts
 interface ICompiler {
@@ -36,8 +33,7 @@ interface ICompiler {
 }
 ```
 
-Operations on one compiler are serialized. Concurrent `build()` calls share one in-flight build;
-incremental operations wait their turn.
+All operations on a single compiler instance are serialized through an internal promise queue. Concurrent `build()` calls while a build is already in flight coalesce onto that same promise; `transform()` and `remove()` calls wait for prior operations to finish.
 
 ## `build()`
 
@@ -45,14 +41,14 @@ incremental operations wait their turn.
 const result = await compiler.build()
 ```
 
-A full build:
+A full build executes the following steps:
 
-1. Walks every collection in deterministic order.
-2. Derives locale, slug, and key metadata and rejects duplicate keys.
-3. Reads every source and optional last-modified value.
-4. Reuses compatible cache records or runs the Rust/Shiki compile pipeline.
-5. Replaces the compiler's complete in-memory record set.
-6. Writes changed manifests and shared generated files, then prunes stale cache entries.
+1. Walks every configured collection directory in deterministic lexicographical order.
+2. Derives `locale`, `slug`, and `key`, rejecting duplicate `(collection, key)` pairs with `AMAMO_DOCUMENT_DUPLICATE_KEY`.
+3. Reads document sources and (when `derived.lastModified` is enabled) batch-queries Git commit timestamps (`git log`), falling back to filesystem `mtime`.
+4. Checks BLAKE3 cache entries in `cache.directory` (when caching is enabled), verifying both `dependencies` and `missingDependencies`.
+5. Compiles uncached documents through the Rust MDAST/HAST pipeline, collects code blocks for JavaScript Shiki highlighting, injects highlighted HAST, and persists updated cache records.
+6. Replaces the compiler's in-memory record set, writes changed manifests, `collections.mjs`, `collections.d.mts`, and `index.json`, and prunes unreferenced cache files.
 
 ```ts
 interface IBuildResult {
@@ -63,8 +59,7 @@ interface IBuildResult {
 }
 ```
 
-`outputsWritten` counts files whose bytes changed. An unchanged warm build can report zero and leave
-all output modification times untouched. Cache-record writes are not included in this count.
+`outputsWritten` counts manifest and shared generated files whose byte contents changed; warm builds with zero changes report `0` and preserve file modification times. Cache record writes are not counted in `outputsWritten`.
 
 ## `transform(file)`
 
@@ -72,8 +67,7 @@ all output modification times untouched. Cache-record writes are not included in
 const result = await compiler.transform('/absolute/path/content/posts/hello.mdx')
 ```
 
-`transform` compiles one recognized collection file, replaces its record, rewrites affected shared
-outputs, and removes the previous cache entry for that file when its key changes.
+`transform(file)` resolves a recognized collection file (rejecting unknown paths with `AMAMO_FILE_OUTSIDE_COLLECTION`), checks key uniqueness against known records, compiles or hits cache for that document, updates the compiler's in-memory records, rewrites any changed shared outputs and manifests, and deletes the file's previous cache entry if its `cacheKey` changed.
 
 ```ts
 interface ITransformResult {
@@ -85,19 +79,22 @@ interface ITransformResult {
 }
 ```
 
-- `code` is the compiled JavaScript module body.
-- `map` is currently always `null`.
-- `record.frontmatter` contains the complete validated frontmatter object.
-- `record.derived` contains enabled reading-time and last-modified values.
-- `record.hash` is the BLAKE3 digest of the source bytes.
-- `record.cacheKey` also includes config, platform, path, and optional modification metadata.
-- `record.diagnostics` contains successful warnings such as missing media under the `warn` policy.
+- `code`: Compiled ESM JavaScript module source.
+- `map`: Always `null`.
+- `record.frontmatter`: Validated and defaulted frontmatter object.
+- `record.derived`: Enabled derived metadata (`readingTime`, `lastModified`).
+- `record.dependencies` / `record.missingDependencies`: Absolute paths of resolved (or missing under `media.missing: 'warn'`) relative media dependencies.
+- `record.hash` / `record.cacheKey`: BLAKE3 source digest and full build-context cache key.
+- `record.projections`: Computed manifest projections for this document.
+- `record.diagnostics`: Non-fatal warnings (such as `AMAMO_MEDIA_MISSING` or `AMAMO_CACHE_CORRUPT`).
 
-Use absolute paths. Relative paths resolve from the process working directory, not automatically
-from `config.root`.
+Pass absolute file paths to `transform()` and `remove()`. Relative paths resolve against `process.cwd()`, not `config.root`.
 
-> Run `build()` first when shared outputs must retain every document. Calling `transform()` on a new
-> compiler creates state containing only that transformed file.
+<Callout title="Run build() before incremental updates" variant="tip">
+  If `collections.mjs`, `index.json`, and manifests must reflect the full collection set, call
+  `build()` before `transform()` or `remove()`. Calling `transform()` on a brand-new compiler
+  creates state containing only that single document.
+</Callout>
 
 ## `remove(file)`
 
@@ -105,8 +102,7 @@ from `config.root`.
 const outputsWritten = await compiler.remove('/absolute/path/content/posts/deleted.mdx')
 ```
 
-`remove` deletes a record already known to this compiler, updates shared outputs, removes that file’s cache entry,
-and returns the number of changed output files. An unknown path is a no-op returning `0`.
+`remove(file)` removes an existing record from the compiler's in-memory map, updates shared outputs and manifests, removes that file's cache record (if caching is enabled), and returns the number of rewritten output files. Unknown paths return `0` without error.
 
 ## `dispose()`
 
@@ -114,21 +110,41 @@ and returns the number of changed output files. An unknown path is a no-op retur
 await compiler.dispose()
 ```
 
-Disposal releases compiler resources and Shiki. It is idempotent. Any later build, transform, or
-remove call rejects with `AMAMO_COMPILER_DISPOSED`.
+Releases any active filesystem watcher and disposes the memoized Shiki instance. Calling `dispose()` multiple times is safe (idempotent). Subsequent `build()`, `transform()`, or `remove()` calls reject with `AMAMO_COMPILER_DISPOSED`.
+
+## Compiled module exports
+
+Every compiled document module provides these exports:
+
+| Export           | Availability           | Description                                                                    |
+| ---------------- | ---------------------- | ------------------------------------------------------------------------------ |
+| `default`        | Always                 | MDX React/JSX component accepting `{ components? }`.                           |
+| `frontmatter`    | Always                 | Validated YAML frontmatter with schema defaults applied.                       |
+| `toc`            | Always                 | `ITocItem[]` (`{ depth, url, title }`); empty `[]` unless `headingIds` is on.  |
+| `structuredData` | Always                 | `IStructuredData` (`{ headings, contents }`) for full-text search indexing.    |
+| `readingTime`    | `derived.readingTime`  | `{ words, minutes }` excluding code blocks, inline code, and abbr definitions. |
+| `lastModified`   | `derived.lastModified` | ISO 8601 timestamp string from Git history or filesystem mtime (when found).   |
+
+Import `ITocItem`, `IStructuredData`, `IStructuredDataHeading`, and `IStructuredDataContent` directly from `@amamo/mdx`. Note that `toc[i].title` is a `ReactNode` (compiled inline JSX nodes, preserving bold/code/ruby/math formatting inside headings).
+
+## Shared generated files
+
+After `build()` (or incremental updates), `generatedDirectory` holds:
+
+- `collections.mjs`: Sorted arrays per collection (`{ derived, frontmatter, key, locale, slug, load }`) plus `export default collections`.
+- `collections.d.mts`: TypeScript declarations importing `IStructuredData` and `ITocItem` from `@amamo/mdx`.
+- `index.json`: Version 2 Next loader index containing `cacheDirectory`, normalized `config`, `configFingerprint`, and `documents`.
+
+Because `load()` imports the original `.mdx` file path, executing `load()` requires a bundler configured with `@amamo/mdx/vite`, `@amamo/mdx/next`, or another compatible MDX transform.
 
 ## Errors and diagnostics
 
-Different boundaries fail differently:
+Different layers surface failures explicitly:
 
-- Invalid object schemas or non-schema configuration data throw `TypeError` with an
-  `AMAMO_CONFIG_*` code in the message.
-- Native parsing, schema, media, cache, and manifest failures become an error named
-  `AmamoMdxError` with a `diagnostics` array.
-- Shiki setup and unknown-language failures are ordinary `Error` values.
-- Filesystem, watcher, and Next loader failures are ordinary `Error` values.
-
-`IDiagnostic` is exported from `@amamo/mdx`:
+- **Config errors**: `TypeError` with `AMAMO_CONFIG_NOT_SERIALIZABLE` or `AMAMO_CONFIG_INVALID`.
+- **Native compiler errors**: `AmamoMdxError` carrying a typed `diagnostics: IDiagnostic[]` array (`AMAMO_SCHEMA_INVALID`, `AMAMO_FRONTMATTER_INVALID`, `AMAMO_MDX_SYNTAX`, `AMAMO_MATH_PARSE`, `AMAMO_MATH_RENDER`, `AMAMO_MEDIA_MISSING`, `AMAMO_MEDIA_OUTSIDE_ROOT`, `AMAMO_SHIKI_INVALID_HAST`, `AMAMO_MANIFEST_*`, `AMAMO_CACHE_*`).
+- **Shiki errors**: Standard `Error` (`AMAMO_SHIKI_UNKNOWN_THEME`, `AMAMO_SHIKI_UNKNOWN_LANGUAGE`, `AMAMO_SHIKI_DISPOSED`).
+- **Native loader & collection errors**: Standard `Error` (`AMAMO_NATIVE_UNSUPPORTED`, `AMAMO_NATIVE_UNAVAILABLE`, `AMAMO_DOCUMENT_DUPLICATE_KEY`, `AMAMO_FILE_OUTSIDE_COLLECTION`, `AMAMO_COMPILER_DISPOSED`, `AMAMO_NEXT_CACHE_MISS`).
 
 ```ts
 interface IDiagnostic {
@@ -144,17 +160,4 @@ interface IDiagnostic {
 }
 ```
 
-The shape reserves `range` and `hint`, but they are currently omitted. A batch stops at the first
-failing document or stage rather than aggregating every failure. Schema messages may quote submitted
-frontmatter values.
-
-## Shared generated files
-
-After a build, `generatedDirectory` contains:
-
-- `collections.mjs` — sorted arrays of `{ derived, frontmatter, key, locale, slug, load }`.
-- `collections.d.mts` — a companion declaration output for the registry.
-- `index.json` — source path, cache key, cache directory, and config fingerprint for the Next loader.
-
-The registry's `load()` functions import the original MDX sources. A host bundler still needs the
-Vite plugin, Next loader, or another compatible MDX transform.
+A native batch halts at the first failing document or stage rather than aggregating unrelated errors across files. Schema diagnostic messages may include submitted frontmatter values; do not forward raw build diagnostics to untrusted clients.

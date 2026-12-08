@@ -1,61 +1,85 @@
 ---
-description: Compile trusted MDX into JavaScript modules for a configurable JSX runtime, collection metadata, and deterministic JSON manifests.
+description: A native Rust + TypeScript MDX content compiler producing JSX modules, table of contents, structured search data, typed registries, and deterministic JSON manifests.
 ---
 
-# A native MDX content compiler
+# `@amamo/mdx`
 
-Give `@amamo/mdx` a directory of MDX files and a Zod object schema. A build converts the schema to
-JSON Schema, validates the frontmatter, compiles each document for the configured JSX runtime (React
-by default), highlights fenced code with Shiki, and writes a collection registry, companion
-declaration, and configured manifests.
+`@amamo/mdx` compiles directories of MDX documents into standard JavaScript modules for a configurable JSX runtime (React by default), backed by a Rust N-API core (`markdown-rs`, `mdxjs`, `swc_core`, `jsonschema`, `ratex`, `zstd`) and official JavaScript Shiki highlighting.
 
 <InstallTabs packageName="@amamo/mdx" />
 
-## Choose a path
+## What `@amamo/mdx` builds
 
-| I want to...                    | Start here                       |
-| ------------------------------- | -------------------------------- |
-| Compile content in a Vite app   | [Vite 8](/vite/)                 |
-| Import MDX in a Next app        | [Next 16](/next/)                |
-| Drive builds from my own script | [Compiler API](/compiler-api/)   |
-| See every config default        | [Configuration](/configuration/) |
+<CardGrid>
+  <Card title="Validated collections">
+    Define frontmatter with `z.object(...)`. JSON Schema Draft 2020-12 defaults and validation run
+    in Rust before any module is emitted.
+  </Card>
+  <Card title="23 optional Markdown extensions">
+    Enable GFM controls, highlights, sub/superscripts, spoilers, emphasis dots, Aozora ruby,
+    abbreviations, SmartyPants, case-sensitive Alerts, fenced containers, definition lists, figures,
+    WikiLinks, heading anchors, external links, plus RaTeX math SVG.
+  </Card>
+  <Card title="Rich module exports">
+    Every compiled document exports `default`, `frontmatter`, `toc`, and `structuredData`, plus
+    opt-in `readingTime` and `lastModified`.
+  </Card>
+  <Card title="Vite 8, Next 16, & direct API">
+    Share one compilation engine across Vite plugins, Next Turbopack/Webpack loaders, and standalone
+    Node build scripts, backed by BLAKE3 + Zstd caching.
+  </Card>
+</CardGrid>
 
-## One document through the pipeline
+## Quick navigation
+
+| I want to...                          | Read next                                    |
+| ------------------------------------- | -------------------------------------------- |
+| Set up my first collection & document | [Getting started](/getting-started/)         |
+| Look up every config field & default  | [Configuration](/configuration/)             |
+| Learn Markdown extension syntax       | [Markdown extensions](/markdown-extensions/) |
+| Integrate with Vite 8                 | [Vite 8](/vite/)                             |
+| Integrate with Next 16                | [Next 16](/next/)                            |
+| Drive builds programmatically         | [Compiler API](/compiler-api/)               |
+| Check supported OS / CPU binaries     | [Native targets](/native-targets/)           |
+
+## Compilation pipeline
 
 ```text
 MDX source + config
-  -> TypeScript: Zod to JSON Schema, discovery, operation queue
-  -> Rust: YAML, JSON Schema, MDX tree, media, derived fields
-  -> JavaScript: official Shiki themes, grammars, and engine
-  -> Rust: highlighted module, validated metadata, manifest projections, cache record
-  -> TypeScript: collections.mjs, collections.d.mts, index.json, manifests
+  -> TypeScript: normalizeConfig (Zod -> JSON Schema, conflict & plain-data checks), discover files
+  -> Rust: split & validate YAML frontmatter -> mdxjs MDAST
+           -> ruby, abbreviations extraction, headingIds / toc / structuredData, readingTime, hardBreaks
+           -> HAST: alerts, containers, definitionLists, figures, wikiLinks, inline marks, abbreviations, smartypants
+           -> footnote namespacing, RaTeX static SVG math, relative media static imports, autolinkHeadings, externalLinks
+  -> JavaScript: Shiki highlighting (@shikijs/transformers)
+  -> Rust: inject Shiki HAST -> SWC JSX rewrite -> module emission -> BLAKE3 / Zstd cache record
+  -> TypeScript: collections.mjs, collections.d.mts, index.json, JSON manifests
 ```
 
-Rust owns parsing, validation, MDX compilation, manifest projection, and persistent records. Shiki
-stays in JavaScript; its highlighted HAST is validated and injected before Rust emits the final
-module. The direct API, Vite plugin, and Next wrapper share this implementation, but each compiler
-or adapter instance owns its own state.
+Rust owns parsing, schema validation, Markdown/MDX AST transformations, RaTeX math layout, manifest projections, and cache persistence. Shiki runs in JavaScript so your build uses official bundled themes, grammars, transformers, and regex engines.
 
-## What a build gives you
+## Output artifacts
 
-- A JavaScript module for every imported MDX document, including `frontmatter` and enabled derived
-  exports.
-- `collections.mjs`, a deterministic registry of document metadata and lazy source imports.
-- `collections.d.mts`, a companion declaration output for the registry.
-- Optional JSON manifests with explicit field projection, sorting, and array or keyed-object output.
-- BLAKE3-addressed cache records so unchanged documents can skip native compilation and Shiki.
+A build produces:
 
-Relative media URLs written in Markdown become static imports after fresh-compilation root checks.
-Authored MDX JSX is compiled as part of MDX, but media attributes inside it are not rewritten.
+- **Per-document ES modules**: Executable JSX component (`default`) plus `frontmatter`, `toc`, `structuredData`, and enabled `derived` exports.
+- **`collections.mjs` & `collections.d.mts`**: Deterministically sorted collection metadata and lazy `load()` imports for every document.
+- **`index.json`**: Versioned source-to-cache index consumed by the Next loader.
+- **Custom JSON manifests**: Arbitrary projected, sorted arrays or key-indexed JSON objects.
+- **Persistent cache records**: BLAKE3-addressed compiled output stored in `cache.directory` (compressed with Zstd from 4 KiB to 64 MiB).
 
-## Deliberate boundaries
+Relative media URLs inside Markdown (including images inside `<figure>`) are resolved against the document's directory, checked against `root`, and rewritten into static ES imports. Authored JSX elements such as `<img src="./local.png" />` are preserved verbatim without media rewriting.
 
-- **Trusted content only.** MDX can execute JavaScript when its compiled module is imported or
-  rendered. Schema validation is not a sandbox.
-- **Build-time compiler, not a runtime.** The host imports or renders emitted modules with the
-  configured JSX runtime.
-- **Plain-data configuration.** Functions, class instances, symbols, accessors, cycles, and
-  non-finite numbers are rejected after the config value is loaded.
-- **Native targets only.** There is no JavaScript or WASI fallback. See [Native targets](/native-targets/).
+## Architectural boundaries
 
-Continue with [Getting started](/getting-started/) for a complete first document.
+<Callout title="Trusted content only" variant="warning">
+  MDX files can contain JavaScript imports, expressions, and JSX components. Compiled modules
+  execute in your host application; frontmatter schema validation is not a security sandbox.
+</Callout>
+
+- **Build-time compiler, not a browser runtime.** Documents compile ahead of time or in the dev bundler; zero Markdown parser or math font payload is shipped to browsers.
+- **Plain-data configuration.** Beyond collection Zod schemas (`IFrontmatterSchema`), functions, symbols, class instances, accessors, cycles, `undefined`, and non-finite numbers are rejected.
+- **Native targets only.** No JavaScript or WASI fallback is bundled. Check [Native targets](/native-targets/) for supported platforms.
+- **Deterministic single-file extensions.** Every Markdown syntax extension depends solely on `(config, file, source)` so incremental builds, Vite HMR, and BLAKE3 caches remain self-contained.
+
+Continue to [Getting started](/getting-started/) to build your first collection.

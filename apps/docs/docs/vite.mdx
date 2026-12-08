@@ -1,11 +1,10 @@
 ---
-description: Run a complete startup build, transform imported MDX directly, and keep generated metadata current in development.
+description: Integrate @amamo/mdx with Vite 8 for startup builds, multi-environment shared compilation, media dependency HMR, and development watching.
 ---
 
 # Vite 8
 
-`amamoMdx` gives one Vite plugin instance one lazily created compiler. Vite owns module transforms and
-filesystem events; the compiler owns validated records, manifests, and generated collection files.
+`amamoMdx` wraps a lazily instantiated compiler inside a Vite 8 plugin. Vite owns module transforms, module graph invalidation, and file watching; `@amamo/mdx` owns collection discovery, frontmatter validation, Markdown extensions, Shiki highlighting, manifests, and cache records.
 
 ## Configure the plugin
 
@@ -21,14 +20,14 @@ export default defineConfig({
 })
 ```
 
-The plugin is `enforce: 'pre'` and `sharedDuringBuild: true`. When a Vite multi-environment build is
-configured to reuse shared plugins, client and SSR environments therefore use the same plugin
-compiler instead of compiling the content set independently.
+The plugin sets `enforce: 'pre'` and `sharedDuringBuild: true`. When a multi-environment Vite build enables `builder.sharedPlugins: true`, client and SSR environments share a single compiler instance rather than running duplicate builds.
 
-## Import a document
+## Import documents and collections
+
+Import an MDX file directly:
 
 ```tsx
-import Post, { frontmatter } from './content/posts/hello.mdx'
+import Post, { frontmatter, readingTime, structuredData, toc } from './content/posts/hello.mdx'
 
 export function Page() {
   return (
@@ -40,58 +39,46 @@ export function Page() {
 }
 ```
 
-For a recognized collection file, the `transform` hook ignores the incoming source string and asks
-the compiler for the current JavaScript module. Frontmatter has already been validated, Markdown
-media has been rewritten, and enabled Shiki output has been injected before Vite receives the code.
-
-## Lifecycle
-
-| Vite hook or event          | Compiler action                                        |
-| --------------------------- | ------------------------------------------------------ |
-| `buildStart`                | Run one complete `build()`.                            |
-| `transform`                 | Run `transform(id)` for recognized collection files.   |
-| dev server `add` / `change` | Transform the path and refresh generated outputs.      |
-| dev server `unlink`         | Remove the known record and refresh generated outputs. |
-| dev HTTP server `close`     | Detach watcher handlers and dispose the compiler.      |
-
-The first startup call is shared, so repeated build hooks do not start duplicate full builds.
-Compiler operations are serialized after that.
-
-## Development updates
-
-When add, change, or unlink changes at least one generated output, the plugin invalidates
-`collections.mjs` if it is in Vite's module graph and sends a full reload. There is no document-level
-HMR boundary yet.
-
-A watcher compilation failure is sent to Vite's logger and error overlay. Successful record warnings
-such as `AMAMO_MEDIA_MISSING` remain in `record.diagnostics`; the plugin does not print them.
-
-## Generated collections
-
-Application code may import the generated registry:
+Or consume the generated registry:
 
 ```ts
 import { collections } from './.amamo-mdx/collections.mjs'
 
-const published = collections.posts.filter((document) => !document.frontmatter.draft)
+const published = collections.posts.filter((doc) => !doc.frontmatter.draft)
+const module = await published[0]?.load()
 ```
 
-Each registry item has metadata plus `load: () => import(originalMdxPath)`. Vite processes that lazy
-import through the same plugin. The plugin does not read `index.json`; that private index exists for
-the Next loader.
+When Vite's `transform(source, id)` hook runs for a recognized collection file, it passes `(id, source)` to `compiler.transformSource()` so even unsaved or upstream-transformed content compiles consistently with frontmatter validation, Markdown extensions, relative media ES imports, and Shiki highlighting.
+
+## Plugin lifecycle
+
+| Vite hook / event           | Compiler action                                                                                     |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `buildStart`                | Shares one startup `compiler.build()` promise across environments.                                  |
+| `transform`                 | Compiles recognized collection files via `transformSource(id, source)`.                             |
+| `hotUpdate`                 | Finds MDX documents referencing added/removed media and adds them to HMR.                           |
+| dev server `add` / `change` | Calls `transform(file)`; if outputs changed, invalidates `collections.mjs` and sends `full-reload`. |
+| dev server `unlink`         | Calls `remove(file)`; if outputs changed, invalidates `collections.mjs` and sends `full-reload`.    |
+| dev `httpServer` `close`    | Detaches watcher listeners and disposes the compiler + Shiki instance.                              |
+
+Notice that Vite never reads `index.json` (that file exists only for the Next loader).
+
+## Media dependency HMR
+
+When `hotUpdate` observes a non-update change (such as a missing image appearing on disk under `media.missing: 'warn'`, or an existing image being removed), the plugin queries `filesReferencingMedia(file)` and includes any affected MDX modules in Vite's hot-update set so imported documents refresh automatically without editing the `.mdx` file itself.
+
+## Development error reporting
+
+If a watcher `add`, `change`, or `unlink` event fails (for example, invalid frontmatter or MDX syntax), the plugin logs the error to `server.config.logger` and pushes an error overlay payload via `server.hot.send({ type: 'error', ... })`. Non-fatal record warnings such as `AMAMO_MEDIA_MISSING` remain on `record.diagnostics` without aborting or logging to stdout.
 
 ## Production builds
 
-`vite build` runs the same full startup build and per-import transforms. Outputs whose bytes are
-unchanged keep their modification times, which lets downstream tools avoid work.
+`vite build` executes the same shared `build()` and per-import `transform()` steps. Shared outputs and manifests compare file bytes before writing, preserving modification times when content is unchanged.
 
-Set `cache: false` only when repeated native/Shiki work is acceptable. Vite can transform without
-persistent records, unlike the Next adapter.
+Set `cache: false` only when you intentionally want every build to re-run Rust compilation and Shiki highlighting from scratch. Unlike the Next adapter, Vite works with or without persistent disk caching.
 
-## Current limits
+## Scope and boundaries
 
-- Generated-output changes trigger a full reload.
-- The plugin does not print `IBuildResult`; call the direct [Compiler API](/compiler-api/) when a
-  report is required.
-- Every plugin invocation owns separate compiler state. Register the plugin once for one content
-  config.
+- Metadata or manifest changes triggered by `add` / `change` / `unlink` invalidate `collections.mjs` and issue a Vite `full-reload`.
+- Register `amamoMdx(config)` once per content configuration; each plugin call allocates its own compiler state.
+- Use the direct [Compiler API](/compiler-api/) if your script needs to inspect `IBuildResult` counts programmatically.

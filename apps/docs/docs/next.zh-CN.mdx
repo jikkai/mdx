@@ -1,18 +1,16 @@
 ---
-description: 在 Next 打包前构建持久化 MDX 缓存，再由 Turbopack 或 Webpack 共用的已校验 loader 读取。
+description: 使用 withAmamoMdx 包装 Next 16 配置，实现按阶段构建与扫描、开发监听以及 Turbopack / Webpack 共享加载。
 ---
 
 # Next 16
 
-Next 集成把编译和加载分开。配置包装器先构建内容集；bundler loader 再校验 `index.json`，
-并从对应缓存记录返回编译模块。
+Next 集成将内容准备阶段与打包阶段解耦：`withAmamoMdx` 负责按 Next 运行阶段维护 `<generatedDirectory>/index.json` 与缓存记录，共享的 CJS loader（`next-loader.cts`）负责校验索引并同时向 **Turbopack** 与 **Webpack** 返回编译模块。
 
-## 要求
+## 前置条件
 
-- 保持持久化缓存启用。`cache: false` 不会留下 loader 可读取的模块记录。
-- 通过 Next import 的文件使用 `.mdx`。即使集合配置了其它后缀，内置 Turbopack 和 Webpack
-  rule 仍固定为 `*.mdx`。
-- 在[受支持的原生目标](/zh-CN/native-targets/)上运行 `next dev` 和 `next build`。
+- **保持持久化缓存开启**：不要设置 `cache: false`，Next loader 依赖持久化的索引与缓存记录。
+- **通过 Next 导入的文档使用 `.mdx` 后缀**：即使集合配置了其他扩展名，内置 Turbopack 与 Webpack 规则也固定匹配 `*.mdx`。
+- **在[受支持的原生目标](/zh-CN/native-targets/)上运行** `next dev` 与 `next build`。
 
 ## 配置 Next
 
@@ -27,10 +25,9 @@ export default withAmamoMdx(amamo)({
 })
 ```
 
-`withAmamoMdx(amamo)(nextConfig)` 返回异步 Next config 函数。之后由 Next 使用当前 phase 和
-`{ defaultConfig }` 调用它；它不会立即返回已经解析的配置。
+`withAmamoMdx(amamo)(nextConfig)` 返回异步 Next 配置函数，稍后由 Next 传入 `(phase, { defaultConfig })` 调用。
 
-内层输入可以是配置对象、Promise 或配置函数：
+内层 `nextConfig` 参数支持普通配置对象、Promise 或同步/异步配置函数：
 
 ```ts
 import { withAmamoMdx } from '@amamo/mdx/next'
@@ -45,42 +42,40 @@ export default withAmamoMdx(amamo)(async (_phase, { defaultConfig }) => ({
 }))
 ```
 
-包装器会 await 输入，保留其中的字段和已有 `webpack` callback，再加入自己的 Turbopack
-与 Webpack rule。
+包装器会 await 内层结果、保留已有配置与自定义 `webpack` 回调，并注入 `turbopack.rules['*.mdx']`（`as: '*.js'`）及对应的 Webpack `test: /\.mdx$/` 规则。
 
-## Phase 行为
+## Phase 阶段行为
 
-| Phase                      | 准备工作                                            |
-| -------------------------- | --------------------------------------------------- |
-| `PHASE_DEVELOPMENT_SERVER` | 构建一次，然后启动编译器的递归 watcher。            |
-| `PHASE_PRODUCTION_BUILD`   | 构建一次，不启动 watcher。                          |
-| 其它 phase                 | 跳过构建和 watcher，但仍返回带 loader rule 的配置。 |
+| Next phase                 | 执⾏的准备工作                                                              |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `PHASE_PRODUCTION_BUILD`   | 执行完整 `compiler.build()`（生成缓存、`index.json` 与 manifest）。         |
+| `PHASE_DEVELOPMENT_SERVER` | 执行快速 `compiler.scan()`（校验元数据与缓存索引），并启动 `startWatch()`。 |
+| 其他 phase                 | 跳过构建与监听准备，仅返回挂载了 loader 规则的 Next 配置。                  |
 
-一次 wrapper 调用拥有一个延迟编译器和一个共享 build Promise。请在 Next config 中创建一次
-wrapper，而不是为单个请求重复创建。
+<Callout title="通过 scan() + 按需编译实现快速启动" variant="note">
+  在 `next dev` 中，`scan()` 会生成 `collections.mjs`、`collections.d.mts`、`index.json` 与
+  manifest，而不会在启动时提前为所有未访问文档运行 Shiki。当访问具体页面时，loader 命中缓存即
+  直接返回，未命中则按需编译该文档并写入缓存。
+</Callout>
 
-## Loader 流程
+请在配置文件顶层调用一次 `withAmamoMdx(amamo)`，以确保内部编译器实例与共享状态正确复用。
 
-同一个 loader 会注册到：
+## Loader 校验与加载流程
 
-- `turbopack.rules['*.mdx']`，并把输出声明为 JavaScript。
-- Webpack 中 `test: /\.mdx$/` 的 module rule。
+对于每个被导入的 `.mdx` 文件，`next-loader.cts` 会依次执行：
 
-对于每个被 import 的源码路径，loader 会：
+1. 通过 `addDependency` 将 `<generatedDirectory>/index.json` 注册为打包依赖。
+2. 读取版本 2 的 `index.json`，校验其中的 `configFingerprint` 与 `cache.directory` 同当前包装器配置完全一致。
+3. 解析文件的真实路径（`realpath`），检索 `index.documents` 中的条目并校验 64 位十六进制 `cacheKey`。
+4. 调用 `compileNextDocument(config, input)`：缓存命中时直接返回 Rust 缓存模块，未命中时使用按配置指纹缓存的 Shiki 渲染器完成编译并落盘。
+5. 将 `[...record.dependencies, ...record.missingDependencies]` 注册为打包依赖（确保增删媒体文件会触发重新打包），最后返回 `record.module`。
 
-1. 读取 `<generatedDirectory>/index.json`。
-2. 检查其中的配置指纹与 wrapper 当前的归一化配置一致。
-3. 找到源码缓存键，并校验它是否为十六进制。
-4. 复用已缓存的模块，缓存未命中时编译源码。
-5. 注册媒体依赖，并返回编译后的模块。
-
-索引条目无效时，loader 会抛出 `AMAMO_NEXT_CACHE_MISS`，需要重新执行协调构建。
-配置包装器持有的编译器负责写入 manifest 和清理过期缓存。
+若 `index.json` 缺失、损坏或配置指纹不匹配，loader 会抛出 `AMAMO_NEXT_CACHE_MISS`。
 
 ## 导入 MDX
 
 ```tsx
-import Post, { frontmatter } from '../content/posts/hello.mdx'
+import Post, { frontmatter, readingTime, toc } from '../content/posts/hello.mdx'
 
 export default function Page() {
   return (
@@ -92,22 +87,19 @@ export default function Page() {
 }
 ```
 
-Turbopack 和 Webpack 读取相同的索引和记录格式。
+`next build --turbopack` 与 `next build --webpack` 共用完全相同的索引与缓存格式。
 
-## 开发期行为
+## 开发期文件监听
 
-在开发模式中，编译器会递归监听 `config.root`。属于集合的新增或修改会执行 `transform`，删除
-已知记录会执行 `remove`。这会独立于 Next 的文件 watcher 刷新缓存和生成产物；两个 watcher
-之间没有时序协调机制。
+在 `next dev` 模式下，编译器会对 `config.root` 启动递归监听（`startWatch()`）。集合内文件的新增或修改会触发 `transform()`，删除会触发 `remove()`，独立于 Next 自身的文件监听器刷新 `collections.mjs`、`index.json`、manifest 与缓存记录。
 
-修改配置本身后请重启 `next dev`。调用 `withAmamoMdx(amamo)` 时，wrapper 的归一化配置、
-指纹和 loader 选项就已经固定。
+修改 `amamo.config.mjs` 本身后请重启 `next dev`——配置指纹、归一化配置与 loader 选项会在 `withAmamoMdx(amamo)` 执行时固定。
 
 ## 故障排查
 
-| 现象                    | 检查项                                                                        |
-| ----------------------- | ----------------------------------------------------------------------------- |
-| `AMAMO_NEXT_CACHE_MISS` | 缓存已启用、启动构建已完成，并且 loader 使用同一个 `generatedDirectory`。     |
-| 配置指纹不一致          | 修改配置后重启 Next；必要时删除旧生成产物。                                   |
-| 自定义后缀没有被转换    | 改为 `.mdx` 或自行提供 Next loader；内置 rule 是固定的。                      |
-| 原生绑定不可用          | 在[受支持目标](/zh-CN/native-targets/)上重新安装，而不是复制 `node_modules`。 |
+| 现象                    | 排查与处理                                                                              |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `AMAMO_NEXT_CACHE_MISS` | 检查未设置 `cache: false`、`generatedDirectory` 一致且已完成一次构建或扫描。            |
+| 配置指纹不匹配          | 修改配置后重启 `next dev`，必要时清理旧 `.amamo-mdx` 目录。                             |
+| 自定义后缀未被处理      | 改为 `.mdx` 或自行配置额外 loader；内置 Next 规则仅匹配 `*.mdx`。                       |
+| 原生绑定不可用          | 在[受支持的原生目标](/zh-CN/native-targets/)重新安装依赖，勿跨平台复制 `node_modules`。 |

@@ -12,5 +12,6 @@ export default defineConfig({
     names: ['en', 'zh-CN'],
   },
   siteUrl: process.env.DOCS_SITE_URL ?? 'http://localhost/',
+  styles: './extension-previews.css',
   title: '@amamo/mdx',
 })

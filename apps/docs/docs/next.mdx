@@ -1,18 +1,16 @@
 ---
-description: Build a persistent MDX cache before Next bundling and read it through one verified Turbopack or Webpack loader.
+description: Wrap your Next 16 config with withAmamoMdx to run phase-aware compilation, watch content in dev, and serve verified modules in Turbopack and Webpack.
 ---
 
 # Next 16
 
-The Next integration separates compilation from loading. The config wrapper builds the content set;
-the bundler loader verifies `index.json` and returns the compiled module from its cache record.
+The Next integration splits preparation from bundling: `withAmamoMdx` maintains `<generatedDirectory>/index.json` and cache records across Next lifecycle phases, while a shared CJS loader (`next-loader.cts`) verifies the index and delivers compiled modules to both **Turbopack** and **Webpack**.
 
 ## Requirements
 
-- Keep persistent caching enabled. `cache: false` leaves the loader with no module record to read.
-- Use `.mdx` for files imported through Next. The built-in Turbopack and Webpack rules are fixed to
-  `*.mdx`, even if a collection lists another extension.
-- Run on a [supported native target](/native-targets/) during `next dev` and `next build`.
+- **Keep `cache` enabled.** Do not set `cache: false`—Next relies on the persistent index and cache records.
+- **Use `.mdx` for imported Next modules.** The built-in Turbopack and Webpack rules match `*.mdx` even if a collection lists other extensions.
+- **Run on a [supported native target](/native-targets/)** during `next dev` and `next build`.
 
 ## Configure Next
 
@@ -27,10 +25,9 @@ export default withAmamoMdx(amamo)({
 })
 ```
 
-`withAmamoMdx(amamo)(nextConfig)` returns an async Next config function. Next later invokes it with
-the current phase and `{ defaultConfig }`; it does not return a resolved config immediately.
+`withAmamoMdx(amamo)(nextConfig)` returns an async Next config function invoked by Next with `(phase, { defaultConfig })`.
 
-The inner input may be a config object, a promise, or a config function:
+The inner `nextConfig` argument accepts a plain config object, a Promise, or an async/sync function:
 
 ```ts
 import { withAmamoMdx } from '@amamo/mdx/next'
@@ -45,42 +42,41 @@ export default withAmamoMdx(amamo)(async (_phase, { defaultConfig }) => ({
 }))
 ```
 
-The wrapper awaits the input, preserves its fields and existing `webpack` callback, then adds its
-own Turbopack and Webpack rules.
+The wrapper awaits the inner config, preserves existing settings and custom `webpack` callbacks, and merges `turbopack.rules['*.mdx']` (`as: '*.js'`) plus a matching `test: /\.mdx$/` Webpack rule.
 
 ## Phase behavior
 
-| Phase                      | Preparation                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `PHASE_DEVELOPMENT_SERVER` | Build once, then start the compiler's recursive watcher.                     |
-| `PHASE_PRODUCTION_BUILD`   | Build once without starting a watcher.                                       |
-| Any other phase            | Skip build and watch preparation, but still return config with loader rules. |
+| Next phase                 | Preparation performed                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `PHASE_PRODUCTION_BUILD`   | Runs a full `compiler.build()` (populating cache, `index.json`, manifests).           |
+| `PHASE_DEVELOPMENT_SERVER` | Runs `compiler.scan()` (validating metadata & cache index) and starts `startWatch()`. |
+| Any other phase            | Skips build and watch setup; returns config with Turbopack/Webpack rules.             |
 
-One wrapper invocation owns one lazy compiler and one shared build promise. Create the wrapper once
-in the Next config rather than recreating it for individual requests.
+<Callout title="Fast dev startup via scan() + on-demand compile" variant="note">
+  During `next dev`, `scan()` prepares `collections.mjs`, `collections.d.mts`, `index.json`, and
+  manifests without eagerly running Shiki across unvisited documents. When you open a route, the
+  loader hits cache if valid or compiles that single document on demand and persists its cache
+  entry.
+</Callout>
 
-## Loader flow
+Create `withAmamoMdx(amamo)` once at module top level so its lazy compiler and build/scan promise are shared cleanly.
 
-The same loader is registered at:
+## Loader verification flow
 
-- `turbopack.rules['*.mdx']`, with output declared as JavaScript.
-- A `test: /\.mdx$/` Webpack module rule.
+For each imported `.mdx` file, `next-loader.cts`:
 
-For each imported source path, the loader:
+1. Registers `<generatedDirectory>/index.json` as a bundler dependency via `addDependency`.
+2. Reads `index.json` (version 2) and verifies `configFingerprint` matches the wrapper's normalized config and `cache.directory` matches.
+3. Resolves the canonical path (`realpath`), looks up its entry in `index.documents`, and verifies the 64-character hex `cacheKey`.
+4. Calls `compileNextDocument(config, input)`, which returns the cached Rust module on cache hit or compiles and caches the document on cache miss (reusing a Shiki renderer memoized by config fingerprint).
+5. Registers all `[...record.dependencies, ...record.missingDependencies]` as bundler dependencies so media changes trigger rebuilds, then returns `record.module`.
 
-1. Reads `<generatedDirectory>/index.json`.
-2. Checks that its config fingerprint matches the wrapper's current normalized config.
-3. Resolves the source's cache key and validates its hexadecimal shape.
-4. Reuses the cached module or compiles the source on a cache miss.
-5. Registers media dependencies and returns the compiled module.
-
-An invalid index entry raises `AMAMO_NEXT_CACHE_MISS` and requires a coordinated rebuild.
-The wrapper-owned compiler writes manifests and prunes stale entries.
+If `index.json` is missing, malformed, or mismatched with the active configuration fingerprint, the loader throws `AMAMO_NEXT_CACHE_MISS`.
 
 ## Import MDX
 
 ```tsx
-import Post, { frontmatter } from '../content/posts/hello.mdx'
+import Post, { frontmatter, readingTime, toc } from '../content/posts/hello.mdx'
 
 export default function Page() {
   return (
@@ -92,22 +88,19 @@ export default function Page() {
 }
 ```
 
-Turbopack and Webpack read the same index and record format.
+Both `next build --turbopack` and `next build --webpack` consume the exact same `index.json` and cache format.
 
-## Development behavior
+## Development watcher
 
-In development, the compiler watches `config.root` recursively. A recognized create or change runs
-`transform`; a deleted known record runs `remove`. This refreshes cache and generated outputs
-independently of Next's file watcher; the two watchers have no ordering handshake.
+In `next dev`, the compiler runs a recursive `fs.watch` on `config.root` (`startWatch()`). Recognized collection additions/edits run `transform()`, and deletions run `remove()`, updating `collections.mjs`, `index.json`, manifests, and cache records independently of Next's own watcher.
 
-Restart `next dev` after changing the configuration itself. The wrapper's normalized config,
-fingerprint, and loader options are fixed when `withAmamoMdx(amamo)` is evaluated.
+Restart `next dev` after modifying `amamo.config.mjs`—the wrapper captures the normalized config, fingerprint, and loader options when `withAmamoMdx(amamo)` is evaluated.
 
 ## Troubleshooting
 
-| Symptom                               | Check                                                                                          |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `AMAMO_NEXT_CACHE_MISS`               | Cache is enabled, startup build completed, and `generatedDirectory` is shared with the loader. |
-| Config fingerprint mismatch           | Restart Next after editing the config and remove stale generated output if necessary.          |
-| A custom extension is not transformed | Rename it to `.mdx` or provide a separate Next loader; the built-in rule is fixed.             |
-| Native binding unavailable            | Reinstall on a [supported target](/native-targets/) instead of copying `node_modules`.         |
+| Symptom                     | Resolution                                                                              |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `AMAMO_NEXT_CACHE_MISS`     | Ensure `cache` is not `false`, `generatedDirectory` matches, and build/scan ran.        |
+| Config fingerprint mismatch | Restart `next dev` after editing `amamo.config.*`; delete stale `.amamo-mdx` if needed. |
+| Custom extension ignored    | Rename to `.mdx` or add a custom loader; built-in Next rules match `*.mdx` only.        |
+| Native binding unavailable  | Reinstall dependencies on a [supported native target](/native-targets/).                |

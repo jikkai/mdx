@@ -1,0 +1,102 @@
+.extension-preview [data-slot='live-preview-canvas'] {
+  display: grid;
+  min-height: 0;
+  padding: 1.25rem;
+  gap: 0.875rem;
+  place-items: start stretch;
+}
+
+.extension-preview [data-emphasis-dots] {
+  text-emphasis: filled dot;
+  text-emphasis-position: over right;
+}
+
+.extension-preview [data-spoiler] {
+  padding-inline: 0.15em;
+  border-radius: 0.2em;
+}
+
+.extension-preview [data-spoiler]:not(:hover, :focus) {
+  color: transparent;
+  background: var(--foreground);
+}
+
+.extension-preview [data-spoiler]:not(:hover, :focus) > * {
+  visibility: hidden;
+}
+
+.extension-preview [data-alert],
+.extension-preview [data-container] {
+  --edge: var(--primary);
+  border: 0;
+  border-inline-start: 3px solid var(--edge);
+  padding: 0.625rem 1rem;
+  background: color-mix(in srgb, var(--edge) 7%, var(--card));
+}
+
+.extension-preview [data-alert='tip'] {
+  --edge: #258567;
+}
+
+.extension-preview [data-alert='warning'] {
+  --edge: #b57b12;
+}
+
+.extension-preview [data-alert='caution'] {
+  --edge: #c55552;
+}
+
+.extension-preview :is([data-alert-title], [data-container-title]) {
+  font-weight: 600;
+}
+
+.extension-preview [data-container] details {
+  margin-block-start: 0.75rem;
+}
+
+.extension-preview dl {
+  display: block;
+}
+
+.extension-preview :is(dt, dd) {
+  padding-block: 0.125em;
+  border: 0;
+}
+
+.extension-preview dd {
+  padding-inline-start: 1.5rem;
+}
+
+.extension-preview figcaption {
+  margin-top: 0.5rem;
+  color: var(--muted-foreground);
+  text-align: center;
+  font-size: 0.875rem;
+}
+
+.extension-preview .anchor-examples > div {
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+}
+
+.extension-preview .anchor-examples code {
+  min-width: 5rem;
+}
+
+.extension-preview .amamo-heading-anchor {
+  margin-inline: 0.2em;
+}
+
+.extension-preview .formula-inline img {
+  display: inline;
+  vertical-align: baseline;
+}
+
+.extension-preview .formula-display img {
+  margin: 0.5rem auto;
+}
+
+[data-theme='dark'] .extension-preview [role='math'] img {
+  filter: invert(1);
+}

@@ -89,23 +89,200 @@ pub struct NativeMdxConfig {
     pub jsx_import_source: String,
     pub math: NativeMathConfig,
     pub provider_import_source: String,
-    pub ruby: Option<NativeRubyConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct NativeRubyConfig {
+    pub enabled: bool,
     pub lang: Option<String>,
 }
 
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct NativeMdxExtensionsConfig {
-    #[serde(default)]
+    pub abbreviations: NativeAbbreviationsConfig,
+    pub alerts: NativeAlertsConfig,
+    pub autolink_headings: NativeAutolinkHeadingsConfig,
+    pub autolink_literals: Option<bool>,
+    pub containers: NativeContainersConfig,
     pub definition_lists: bool,
+    pub emphasis_dots: bool,
+    pub external_links: NativeExternalLinksConfig,
+    pub figures: NativeFiguresConfig,
     pub footnotes: bool,
     pub heading_ids: bool,
+    pub inserted: bool,
+    pub mark: bool,
+    pub ruby: NativeRubyConfig,
+    pub single_tilde_strikethrough: Option<bool>,
+    pub smartypants: NativeSmartypantsConfig,
+    pub spoiler: bool,
+    pub strikethrough: Option<bool>,
+    pub subscripts: bool,
+    pub superscripts: bool,
+    pub tables: Option<bool>,
     pub task_lists: bool,
+    pub wiki_links: NativeWikiLinksConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeAbbreviationsConfig {
+    pub definitions: HashMap<String, String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeAlertsConfig {
+    pub enabled: bool,
+    pub foldable: bool,
+    pub types: Vec<String>,
+}
+
+impl Default for NativeAlertsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            foldable: true,
+            types: vec![
+                "note".into(),
+                "tip".into(),
+                "important".into(),
+                "warning".into(),
+                "caution".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AutolinkHeadingBehavior {
+    #[default]
+    Append,
+    Prepend,
+    Wrap,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeAutolinkHeadingsConfig {
+    pub behavior: AutolinkHeadingBehavior,
+    pub enabled: bool,
+    pub label: String,
+}
+
+impl Default for NativeAutolinkHeadingsConfig {
+    fn default() -> Self {
+        Self {
+            behavior: AutolinkHeadingBehavior::Append,
+            enabled: false,
+            label: "#".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeContainersConfig {
+    pub enabled: bool,
+    pub names: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeExternalLinksConfig {
+    pub enabled: bool,
+    pub protocols: Vec<String>,
+    pub rel: Vec<String>,
+    pub target: String,
+}
+
+impl Default for NativeExternalLinksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            protocols: vec!["http".into(), "https".into()],
+            rel: vec!["noopener".into(), "noreferrer".into()],
+            target: "_blank".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum FigureCaption {
+    Alt,
+    Title,
+    #[default]
+    TitleOrAlt,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeFiguresConfig {
+    pub caption: FigureCaption,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SmartypantsDashes {
+    Inverted,
+    None,
+    #[default]
+    Oldschool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeSmartypantsConfig {
+    pub dashes: SmartypantsDashes,
+    pub ellipses: bool,
+    pub enabled: bool,
+    pub quotes: bool,
+}
+
+impl Default for NativeSmartypantsConfig {
+    fn default() -> Self {
+        Self {
+            dashes: SmartypantsDashes::Oldschool,
+            ellipses: true,
+            enabled: false,
+            quotes: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WikiLinkSlugify {
+    #[default]
+    Github,
+    Preserve,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NativeWikiLinksConfig {
+    pub base_path: String,
+    pub enabled: bool,
+    pub slugify: WikiLinkSlugify,
+    pub suffix: String,
+}
+
+impl Default for NativeWikiLinksConfig {
+    fn default() -> Self {
+        Self {
+            base_path: "/".into(),
+            enabled: false,
+            slugify: WikiLinkSlugify::Github,
+            suffix: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -252,6 +429,7 @@ mod tests {
                 "definitionLists": true,
                 "footnotes": false,
                 "headingIds": true,
+                "ruby": { "enabled": true, "lang": "ja" },
                 "taskLists": false
             },
             "gfm": true,
@@ -269,6 +447,8 @@ mod tests {
         assert!(config.extensions.definition_lists);
         assert!(!config.extensions.footnotes);
         assert!(config.extensions.heading_ids);
+        assert!(config.extensions.ruby.enabled);
+        assert_eq!(config.extensions.ruby.lang.as_deref(), Some("ja"));
         assert!(!config.extensions.task_lists);
         assert!(config.math.enabled);
         assert_eq!(

@@ -1,0 +1,638 @@
+---
+description: '@amamo/mdx 全部可选 Markdown 扩展的语法、渲染输出、转义规则、MDX 组件覆盖与 CSS 样式钩子。'
+---
+
+import sineWave from './assets/sine-wave.png'
+import sine from './assets/sine.svg'
+import period from './assets/period.svg'
+import identity from './assets/identity.svg'
+
+# Markdown 扩展语法
+
+`@amamo/mdx` 在 `markdown-rs` / `mdxjs` 之上构建了确定性的 Rust MDAST/HAST 转换管线。`mdx.extensions` 下的每一项扩展（以及 `mdx.math`）均可独立开关、与 MDX 的 `{表达式}` 和 `<JSX>` 零冲突，并输出干净的语义化 HTML（不注入内联样式）。
+
+所有新生成的 HTML 标签均以标准 HAST `Element` 构造，通过 MDX 的 `_components.<tag>` 渲染——既可以直接写 CSS 控制样式，也可以通过 `<Post components={{ ... }} />` 或 `providerImportSource` 将任意标签（如 `mark`、`ins`、`sub`、`sup`、`abbr`、`figure`、`dl`、`details`、`summary`、`a`、`ruby` 等）替换为自定义 React 组件。
+
+---
+
+## GFM 细粒度开关
+
+当 `mdx.gfm` 为 `true`（默认值）时，五项 GFM 子语法默认开启，也可以分别覆盖：
+
+```ts
+mdx: {
+  gfm: true,
+  extensions: {
+    autolinkLiterals: true,
+    footnotes: true,
+    strikethrough: true,
+    singleTildeStrikethrough: false, // 保留 ~~删除线~~，避免误伤 10~20
+    tables: true,
+    taskLists: true,
+  },
+}
+```
+
+- **`autolinkLiterals`**：自动将裸 URL（`https://example.com`）与邮箱转为 `<a>` 链接。
+- **`strikethrough` 与 `singleTildeStrikethrough`**：
+  - `strikethrough: false` 同时禁用 `~a~` 与 `~~a~~`；
+  - `singleTildeStrikethrough: false` 仅允许双波浪线 `~~a~~` 作为 `<del>`，防止中文里的 `10~20`、`A~B` 被误判；
+  - 默认值为 `!subscripts`；同时显式将 `subscripts` 与 `singleTildeStrikethrough` 设为 `true` 会抛出 `AMAMO_CONFIG_INVALID`。
+- **`tables`**：GFM 管道表格（`<table>`）。自动剔除表格结构元素内的换行文本节点，防止 React hydration 警告。
+- **`taskLists`**：`- [ ] 待办` 与 `- [x] 完成` 任务复选列表。
+- **`footnotes`**：`引用[^id]` 与 `[^id]: 定义`。生成的 ID（`fn-<hash>-<id>`、`fnref-<hash>-<id>`、`footnote-label-<hash>`）按文档 `collection/key` 的 BLAKE3 摘要隔离命名空间。
+
+```text
+最终日程见 https://example.com ，~~草案~~ 已归档。[^date]
+
+| 环节 | 时间 |
+| --- | --- |
+| 评审 | 10:00 |
+
+- [x] 发送议程
+- [ ] 记录会议
+
+[^date]: 表内为当地时间。
+```
+
+<LivePreview className="extension-preview">
+最终日程见 https://example.com ，~~草案~~ 已归档。[^date]
+
+| 环节 | 时间  |
+| ---- | ----- |
+| 评审 | 10:00 |
+
+- [x] 发送议程
+- [ ] 记录会议
+
+[^date]: 表内为当地时间。
+
+</LivePreview>
+
+开启 `singleTildeStrikethrough: true` 后，`~草案~` 也会显示为 <del>草案</del>。
+
+---
+
+## 行内语义扩展
+
+所有行内扩展均尊重反斜杠转义（`\==`）与 HTML 字符实体（`&#61;`），并自动跳过行内代码、围栏代码块、数学公式、`<script>`/`<style>`/`<svg>`/`<rt>` 及自动链接 URL。
+
+### `mark` 高亮标记 [#mark]
+
+配置 `mdx.extensions.mark: true` 启用。
+
+```text
+==重要且包含 **加粗** 的高亮==
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <mark>
+      重要且包含 <strong>加粗</strong> 的高亮
+    </mark>
+  </p>
+</LivePreview>
+
+- 仅匹配精确的 2 个 `=`（`===` 忽略），起止内侧不能紧邻空白。
+- 输出：`<mark>重要且包含 <strong>加粗</strong> 的高亮</mark>`。
+
+### `inserted` 插入文本 [#inserted]
+
+配置 `mdx.extensions.inserted: true` 启用。
+
+```text
+++新增的 **修订** 内容++
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <ins>
+      新增的 <strong>修订</strong> 内容
+    </ins>
+  </p>
+</LivePreview>
+
+- 仅匹配精确的 2 个 `+`，起止内侧不能紧邻空白。
+- 内置技术文本守卫：`C++`、`G++`、`C++11`、`C++20`、`i++ + j++` 均不会被误伤（禁止在两个 ASCII 字母数字之间开启或闭合）。
+- 输出：`<ins>新增的 **修订** 内容</ins>`。
+
+### `superscripts` 与 `subscripts` 上标与下标 [#superscripts]
+
+配置 `mdx.extensions.superscripts: true` 与/或 `mdx.extensions.subscripts: true` 启用。
+
+```text
+水分子 H~2~O，面积 x^2^，嵌套 2^x~i~^，含转义空格 x^a\ b^。
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    水分子 H<sub>2</sub>O，面积 x<sup>2</sup>，嵌套 2
+    <sup>
+      x<sub>i</sub>
+    </sup>
+    ，含转义空格 x<sup>a b</sup>。
+  </p>
+</LivePreview>
+
+- 匹配单个 `^` 或 `~`（即使关闭删除线，也会忽略连续两个及以上的 `~~`）。
+- 内部不允许未转义空白或换行，避免误伤 `2^3 and 2^4` 或 `[^a] and [^b]`；需要空格请写 `\ `。
+- 输出：`<sup>...</sup>` 与 `<sub>...</sub>`。
+
+### `spoiler` 剧透 / 黑幕 [#spoiler]
+
+配置 `mdx.extensions.spoiler: true` 启用。
+
+```text
+||隐藏的 **剧透** 与 ==标记==||
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+      隐藏的 <strong>剧透</strong> 与 <mark>标记</mark>
+    </span>
+  </p>
+</LivePreview>
+
+将指针移到黑幕上，或用 Tab 键聚焦，即可查看文字。
+
+- 仅匹配精确的 2 个 `|` 且起止内侧非空白（避免 `A || B || C` 误触发）。
+- 输出：`<span class="amamo-spoiler" data-spoiler="" tabindex="0">...</span>`。
+
+### `emphasisDots` CJK 着重号 / 傍点 [#emphasisdots]
+
+配置 `mdx.extensions.emphasisDots: true` 启用。
+
+```text
+ここは《《重点》》であり、｜華燭《かしょく》と《《**太字**》》も共存できます。
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    ここは
+    <span className="amamo-emphasis-dots" data-emphasis-dots="">
+      重点
+    </span>
+    であり、
+    <ruby lang="ja">
+      華燭<rt>かしょく</rt>
+    </ruby>
+    と
+    <span className="amamo-emphasis-dots" data-emphasis-dots="">
+      <strong>太字</strong>
+    </span>
+    も共存できます。
+  </p>
+</LivePreview>
+
+- 匹配同一行内成对的 `《《...》》`，且内部不得包含 `《` 或 `》`。
+- 普通书名号 `《红楼梦》` 与嵌套书名号 `《《红楼梦》与《西游记》》` 均原样保留。
+- 输出：`<span class="amamo-emphasis-dots" data-emphasis-dots="">...</span>`。
+
+### `ruby` 行内注音 [#ruby]
+
+配置 `mdx.extensions.ruby: true` 或 `{ lang: 'ja' }` 启用。
+
+```text
+｜華燭《かしょく》与**｜咳き上ぐ《せきあぐ》**
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <ruby lang="ja">
+      華燭<rt>かしょく</rt>
+    </ruby>
+    与**
+    <ruby lang="ja">
+      咳き上ぐ<rt>せきあぐ</rt>
+    </ruby>
+    **
+  </p>
+</LivePreview>
+
+- 支持青空文库风格的 `｜基底《注音》`，在正文、加粗、表格单元格与脚注中均可生效。
+- 自动跳过代码、`<pre>`、`<ruby>`、`<rt>`、`<script>`、`<style>`、自动链接及未闭合/跨行写法。
+- 输出：`<ruby lang="ja">華燭<rt>かしょく</rt></ruby>`（未配置 `lang` 时不输出该属性）。
+
+### `abbreviations` 缩写定义 [#abbreviations]
+
+配置 `abbreviations: true` 或 `{ definitions: { CSS: 'Cascading Style Sheets' } }` 启用。
+
+```text
+*[HTML]: HyperText Markup Language
+*[HTML5]: HTML Version 5
+
+HTML 和 HTML5 配合 CSS 使用。
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <abbr title="HyperText Markup Language">HTML</abbr> 和 <abbr title="HTML Version 5">HTML5</abbr>{' '}
+    配合 <abbr title="Cascading Style Sheets">CSS</abbr> 使用。
+  </p>
+</LivePreview>
+
+- 定义行 `*[术语]: 说明` 在 MDAST 阶段提取并剥离，不进入 `readingTime` 统计或 `structuredData` 检索内容。
+- 文档内定义优先于全局 `abbreviations.definitions`。
+- 按术语长度降序匹配（`HTML5` 优先于 `HTML`），ASCII 术语检查词边界（`XHTML` 不拆分，中文术语无需空格直接匹配）。
+- 输出：`<abbr title="HyperText Markup Language">HTML</abbr>`。
+
+### `smartypants` 智能排版标点 [#smartypants]
+
+配置 `smartypants: true` 或 `{ quotes: true, dashes: 'oldschool', ellipses: true }` 启用。
+
+```text
+"Hello," she said -- in the '90s --- don't stop... "*nested*"!
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
+  </p>
+</LivePreview>
+
+- `quotes`：直引号 `"` / `'` 转为弯引号 `“` `”` `‘` `’`，正确识别缩写撇号（`don't`）、年代（`'90s`）、所有格（`dogs'`）与跨节点引号（`"*nested*"`）。
+- `dashes`：`'oldschool'` 将 `---` → `—`、`--` → `–`；`'inverted'` 互换两者；`false` 关闭。
+- `ellipses`：`...` → `…`。
+
+---
+
+## 块级结构扩展
+
+### `alerts` GitHub Alerts 与折叠提示框 [#alerts]
+
+配置 `alerts: true` 或 `{ types: [...], foldable: true }` 启用。
+
+```text
+> [!NOTE]
+> 浏览时也应注意的补充信息。
+
+> [!TIP] 自定义 **标题**
+> 标题支持内联格式，正文支持多段内容。
+
+> [!WARNING]- 默认折叠
+> 编译为原生 `<details>` 与 `<summary>`。
+
+> [!CAUTION]+ 默认展开
+> 附带 `open` 布尔属性。
+```
+
+<LivePreview className="extension-preview">
+  <div className="amamo-alert amamo-alert-note" data-alert="note">
+    <p className="amamo-alert-title" data-alert-title="">
+      Note
+    </p>
+    <p>浏览时也应注意的补充信息。</p>
+  </div>
+  <div className="amamo-alert amamo-alert-tip" data-alert="tip">
+    <p className="amamo-alert-title" data-alert-title="">
+      自定义 <strong>标题</strong>
+    </p>
+    <p>标题支持内联格式，正文支持多段内容。</p>
+  </div>
+  <details className="amamo-alert amamo-alert-warning" data-alert="warning">
+    <summary className="amamo-alert-title" data-alert-title="">
+      默认折叠
+    </summary>
+    <p>
+      编译为原生 <code>{'<details>'}</code> 与 <code>{'<summary>'}</code>。
+    </p>
+  </details>
+  <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
+    <summary className="amamo-alert-title" data-alert-title="">
+      默认展开
+    </summary>
+    <p>
+      附带 <code>open</code> 布尔属性。
+    </p>
+  </details>
+</LivePreview>
+
+- **严格大小写敏感**：标记必须全大写（`[!NOTE]`）；`[!note]`、`[!Note]` 保留为普通 `<blockquote>`。
+- 标题元素使用 `<p>` 或 `<summary>` 而非 `<h2>`–`<h6>`，不污染文档 `toc`。
+- 非折叠输出：
+
+```html
+<div class="amamo-alert amamo-alert-note" data-alert="note">
+  <p class="amamo-alert-title" data-alert-title="">Note</p>
+  <p>浏览时也应注意的补充信息。</p>
+</div>
+```
+
+- 折叠输出（`-` 默认折叠，`+` 带 `open` 默认展开）：
+
+```html
+<details class="amamo-alert amamo-alert-warning" data-alert="warning">
+  <summary class="amamo-alert-title" data-alert-title="">默认折叠</summary>
+  <p>编译为原生 &lt;details&gt; 与 &lt;summary&gt;。</p>
+</details>
+```
+
+### `containers` 围栏容器 [#containers]
+
+配置 `containers: true` 或 `{ names: ['note', 'warning', 'details'] }` 启用。
+
+```text
+::::note 可选 **标题**
+容器内支持列表、Alert、定义列表、代码块与 JSX。
+
+:::details 嵌套折叠块
+外层使用更多冒号即可任意多层嵌套。
+:::
+::::
+```
+
+<LivePreview className="extension-preview">
+  <div className="amamo-container amamo-container-note" data-container="note">
+    <p className="amamo-container-title" data-container-title="">
+      可选 <strong>标题</strong>
+    </p>
+    <p>容器内支持列表、Alert、定义列表、代码块与 JSX。</p>
+    <details className="amamo-container amamo-container-details" data-container="details">
+      <summary className="amamo-container-title" data-container-title="">
+        嵌套折叠块
+      </summary>
+      <p>外层使用更多冒号即可任意多层嵌套。</p>
+    </details>
+  </div>
+</LivePreview>
+
+- 开始行：`N >= 3` 个冒号 + 可选空格 + 容器名 + 可选富文本标题。
+- 结束行：独占一行的 `M >= N` 个冒号；未闭合的容器优雅退化为普通 `<p>`。
+- 内部代码块中的 `:::` 不会提前关闭外层容器。
+- `:::details` 渲染为 `<details data-container="details">` + `<summary data-container-title="">`（默认摘要 `"Details"`）。
+- 其他名称渲染为 `<div data-container="<name>">`，含标题时附带 `<p data-container-title="">`。
+
+### `definitionLists` 定义列表 [#definitionlists]
+
+配置 `mdx.extensions.definitionLists: true` 启用。
+
+```text
+词条 A
+词条 B
+: 第一个定义
+  缩进续行保留在同一定义项内
+: 第二个定义
+
+松散词条
+
+: 松散定义
+```
+
+<LivePreview className="extension-preview">
+  <dl>
+    <div>
+      <dt>词条 A</dt>
+      <dt>词条 B</dt>
+      <dd>第一个定义 缩进续行保留在同一定义项内</dd>
+      <dd>第二个定义</dd>
+    </div>
+  </dl>
+  <dl>
+    <div>
+      <dt>松散词条</dt>
+      <dd>松散定义</dd>
+    </div>
+  </dl>
+</LivePreview>
+
+- 输出：`<dl><div><dt>词条 A</dt><dt>词条 B</dt><dd>第一个定义 ...</dd><dd>第二个定义</dd></div></dl>`。
+- 空行开启新的 `<dl>`，紧凑写法保留在同一个 `<dl>` 内。
+
+### `figures` 隐式图文块 [#figures]
+
+配置 `figures: true` 或 `{ caption: 'title-or-alt' | 'title' | 'alt' }` 启用。
+
+```text
+[![从零到 2π 的正弦曲线](./assets/sine-wave.png "正弦函数的一个周期")](./assets/sine-wave.png)
+```
+
+<LivePreview className="extension-preview">
+  <figure>
+    <a href={sineWave}>
+      <img src={sineWave} alt="从零到 2π 的正弦曲线" />
+    </a>
+    <figcaption>正弦函数的一个周期</figcaption>
+  </figure>
+</LivePreview>
+
+- 当段落唯一非空白子节点为 Markdown `<img>`（或包裹它的 `<a>`）且解析出的图注非空时，自动包裹为 `<figure>` + `<figcaption>`。
+- 无 `title`/`alt` 的装饰性图片（`![](...)`）及手写 JSX `<img />` 保持原样。
+- 执行于媒体重写之前，因此 `<figure>` 内的 `./photo.png` 仍能转为静态 ES 导入。
+
+---
+
+## 链接与标题增强
+
+### `headingIds` 标题 ID 与自定义 ID [#headingids]
+
+配置 `mdx.extensions.headingIds: true` 启用（启用 `autolinkHeadings` 时会自动启用）。
+
+```text
+## Route *Planning* [#route]
+
+## 路线 规划
+
+[跳转到路线规划](#route)
+```
+
+<LivePreview className="extension-preview">
+  <h2 id="route">
+    Route <em>Planning</em>
+  </h2>
+  <h2 id="路线-规划">路线 规划</h2>
+  <p>
+    <a href="#route">跳转到路线规划</a>
+  </p>
+</LivePreview>
+
+- 生成兼容 GitHub 的小写 Unicode slug（`#route-planning`、`#路线-规划`），重复标题自动追加 `-1`、`-2`，支持末尾 `[#custom-id]` 覆盖并剥离显示文本。
+- 同步生成编译模块导出的 `toc`（`Array<{ depth, url, title }>`）及 `structuredData` 章节关联。
+
+### `autolinkHeadings` 标题自动锚点 [#autolinkheadings]
+
+配置 `autolinkHeadings: true` 或 `{ behavior: 'append' | 'prepend' | 'wrap', label: '#' }` 启用。
+
+```text
+### 观察笔记
+```
+
+<LivePreview className="extension-preview">
+  <div className="anchor-examples">
+    <div>
+      <code>append</code>
+      <h3 id="append-example">
+        观察笔记
+        <a href="#append-example" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
+          #
+        </a>
+      </h3>
+    </div>
+    <div>
+      <code>prepend</code>
+      <h3 id="prepend-example">
+        <a
+          href="#prepend-example"
+          className="amamo-heading-anchor"
+          aria-hidden="true"
+          tabIndex={-1}
+        >
+          #
+        </a>
+        观察笔记
+      </h3>
+    </div>
+    <div>
+      <code>wrap</code>
+      <h3 id="wrap-example">
+        <a href="#wrap-example" className="amamo-heading-anchor">
+          观察笔记
+        </a>
+      </h3>
+    </div>
+  </div>
+</LivePreview>
+
+- `append`（默认）：在标题末尾追加 `<a href="#route" class="amamo-heading-anchor" aria-hidden="true" tabindex="-1">#</a>`。
+- `prepend`：将锚点插在标题内容之前。
+- `wrap`：用 `<a href="#route" class="amamo-heading-anchor">...</a>` 包裹整段标题（若标题内已有 `<a>` 则跳过）。
+- 在 `toc` 提取干净标题**之后**注入，绝不污染目录。
+
+### `externalLinks` 外链属性增强 [#externallinks]
+
+配置 `externalLinks: true` 或 `{ protocols: ['http', 'https'], rel: ['noopener', 'noreferrer'], target: '_blank' }` 启用。
+
+```text
+[CommonMark](https://commonmark.org/)
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
+      CommonMark
+    </a>
+  </p>
+</LivePreview>
+
+- 匹配 `protocols` 与 `//` 协议相对链接。
+- 保留已有 `target`，对 `rel` 去重合并，且不触碰手写 JSX `<a>`。
+
+### `wikiLinks` Wiki 双向链接 [#wikilinks]
+
+配置 `wikiLinks: true` 或 `{ basePath: '/', slugify: 'github' | 'preserve', suffix: '' }` 启用。
+
+```text
+参见 [[Getting Started|**入门**指南]] 与 [[#route|路线规划]]。
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    参见{' '}
+    <a href="../getting-started/" data-wikilink="Getting Started">
+      <strong>入门</strong>指南
+    </a>{' '}
+    与{' '}
+    <a href="#route" data-wikilink="#route">
+      路线规划
+    </a>
+    。
+  </p>
+</LivePreview>
+
+- 纯单文件确定性路径映射（`basePath` + slug 化路径段 + `suffix` + `#slug(fragment)`），完整保持单文件 BLAKE3 缓存与 Vite HMR。
+- 支持 GFM 表格单元格内的 `\|` 转义（`| [[Page\|Alias]] |`）。
+- 自动忽略嵌入语法 `![[file]]`、空目标、`..` 路径穿越与带协议目标（`javascript:`、`http:`）。
+- 预览使用 `basePath: "/zh-CN/", suffix: "/"` 链接到中文入门指南。
+
+---
+
+## 数学公式与硬换行
+
+### `math` RaTeX 数学公式
+
+将行内 `$x$` 与块级 `$$...$$` 渲染为自包含 `<svg>`，包裹在 `.amamo-math-inline` / `.amamo-math-display` 中，附带 `role="math"`、`aria-label` 并通过 `currentColor` 继承文字颜色。
+
+```text
+曲线 $y=\sin x$ 的周期是 $2\pi$。
+
+$$
+\sin^2 x + \cos^2 x = 1
+$$
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    曲线{' '}
+    <span className="formula-inline" role="math" aria-label="y=\sin x">
+      <img src={sine} alt="" />
+    </span>{' '}
+    的周期是{' '}
+    <span className="formula-inline" role="math" aria-label="2\pi">
+      <img src={period} alt="" />
+    </span>
+    。
+  </p>
+  <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
+    <img src={identity} alt="" />
+  </div>
+</LivePreview>
+
+### `hardBreaks` 硬换行
+
+将文本节点内的单个换行转为 `<br>`，同时精确切分源位置以保证所有扩展的转义判定准确无误。
+
+```text
+2 号站台
+北行列车
+```
+
+<LivePreview className="extension-preview">
+  <p>
+    2 号站台
+    <br />
+    北行列车
+  </p>
+</LivePreview>
+
+---
+
+## CSS 样式钩子
+
+除 `.amamo-math-*` 必须的基线对齐与横向滚动外，其余扩展**均不输出内联 `style`**。宿主 CSS 可直接针对以下标签与钩子编写样式：
+
+| 扩展               | HTML 元素                  | CSS / `data-*` 选择器                                                   |
+| ------------------ | -------------------------- | ----------------------------------------------------------------------- |
+| `mark`             | `<mark>`                   | `mark`                                                                  |
+| `inserted`         | `<ins>`                    | `ins`                                                                   |
+| `superscripts`     | `<sup>`                    | `sup`                                                                   |
+| `subscripts`       | `<sub>`                    | `sub`                                                                   |
+| `abbreviations`    | `<abbr>`                   | `abbr[title]`                                                           |
+| `ruby`             | `<ruby>`、`<rt>`           | `ruby`、`ruby[lang]`、`rt`                                              |
+| `spoiler`          | `<span>`                   | `.amamo-spoiler`、`[data-spoiler]`                                      |
+| `emphasisDots`     | `<span>`                   | `.amamo-emphasis-dots`、`[data-emphasis-dots]`                          |
+| `alerts`           | `<div>` / `<details>`      | `.amamo-alert-<type>`、`[data-alert]`、`[data-alert-title]`             |
+| `containers`       | `<div>` / `<details>`      | `.amamo-container-<name>`、`[data-container]`、`[data-container-title]` |
+| `definitionLists`  | `<dl>`、`<dt>`、`<dd>`     | `dl > div > dt + dd`                                                    |
+| `figures`          | `<figure>`、`<figcaption>` | `figure > figcaption`                                                   |
+| `autolinkHeadings` | `<a>`                      | `.amamo-heading-anchor`                                                 |
+| `wikiLinks`        | `<a>`                      | `a[data-wikilink]`                                                      |
+| `footnotes`        | `<section>`、`<a>`         | `[data-footnotes]`、`[data-footnote-ref]`、`[data-footnote-backref]`    |
+
+`spoiler` 元素附带 `tabIndex="0"`，宿主 CSS 可通过 `:focus-visible` 支持键盘聚焦显露剧透内容。
+
+---
+
+## 刻意排除的语法
+
+以下语法与 MDX 的 `{表达式}` / `<JSX>` 语法冲突，或破坏单文件增量编译边界，因此明确不予支持：
+
+| 排除语法                        | 原因                                  | MDX 推荐写法                  |
+| ------------------------------- | ------------------------------------- | ----------------------------- |
+| `{#id .class}` / `[text]{.c}`   | 与 MDX `{表达式}` 冲突                | 标题用 `[#id]` 或写 JSX 属性  |
+| CriticMarkup `{++a++}`          | 与 MDX `{表达式}` 冲突                | `++a++`、`~~d~~`、`==h==`     |
+| 行内/叶子指令 `:name[...]{...}` | 与冒号及 `{表达式}` 冲突              | 围栏容器 `:::name` 或 JSX     |
+| `!!! note` 缩进提示框           | 依赖 MDX 已禁用的 4 空格缩进规则      | `> [!NOTE]` 或 `:::note`      |
+| `![[embed]]` 文档嵌入           | 跨文件展开破坏单文件 BLAKE3 缓存隔离  | `import Doc from './doc.mdx'` |
+| `<-` / `<->` 箭头替换           | `<` 会触发 MDX JSX 标签解析报错       | 直接输入 Unicode `←` / `↔`    |
+| `__下划线__`                    | CommonMark 中保留给 `<strong>`        | `<u>文本</u>`                 |
+| `++Key++` / `[[Key]]` 按键      | 分别与 `inserted` 和 `wikiLinks` 冲突 | `<kbd>Ctrl+C</kbd>`           |

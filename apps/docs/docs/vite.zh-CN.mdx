@@ -1,11 +1,10 @@
 ---
-description: 执行完整启动构建，直接转换被 import 的 MDX，并在开发时保持生成元数据最新。
+description: 在 Vite 8 中接入 @amamo/mdx：多环境共享编译、媒体依赖热更新、开发监听与生产构建行为。
 ---
 
 # Vite 8
 
-`amamoMdx` 会为一个 Vite 插件实例延迟创建一个编译器。Vite 管理模块 transform 和文件系统
-事件；编译器管理已校验记录、manifest 和生成的集合文件。
+`amamoMdx` 在 Vite 8 插件内部按需创建并复用一个编译器实例。Vite 负责模块转换、模块图失效与文件监听；`@amamo/mdx` 负责集合发现、frontmatter 校验、Markdown 扩展、Shiki 高亮、manifest 与缓存记录。
 
 ## 配置插件
 
@@ -21,13 +20,14 @@ export default defineConfig({
 })
 ```
 
-插件声明了 `enforce: 'pre'` 和 `sharedDuringBuild: true`。当 Vite 多环境构建启用共享插件时，
-client 和 SSR 环境会使用同一个插件编译器，而不是分别编译整套内容。
+插件声明了 `enforce: 'pre'` 与 `sharedDuringBuild: true`。在开启 `builder.sharedPlugins: true` 的 Vite 多环境构建中，client 与 SSR 环境会共用同一个编译器实例，避免重复编译整套集合。
 
-## 导入文档
+## 导入文档与集合
+
+直接导入单篇 MDX 文档：
 
 ```tsx
-import Post, { frontmatter } from './content/posts/hello.mdx'
+import Post, { frontmatter, readingTime, structuredData, toc } from './content/posts/hello.mdx'
 
 export function Page() {
   return (
@@ -39,54 +39,46 @@ export function Page() {
 }
 ```
 
-对于属于集合的文件，`transform` hook 会忽略传入的源码字符串，向编译器请求当前 JavaScript
-模块。Vite 收到代码前，frontmatter 已通过校验，Markdown 媒体已被重写，启用的 Shiki 结果
-也已注入。
-
-## 生命周期
-
-| Vite hook 或事件            | 编译器操作                             |
-| --------------------------- | -------------------------------------- |
-| `buildStart`                | 执行一次完整 `build()`。               |
-| `transform`                 | 对属于集合的文件执行 `transform(id)`。 |
-| 开发服务器 `add` / `change` | 转换路径并刷新生成产物。               |
-| 开发服务器 `unlink`         | 删除已知记录并刷新生成产物。           |
-| 开发 HTTP server `close`    | 移除 watcher handler 并释放编译器。    |
-
-第一次启动调用会被共享，因此重复的 build hook 不会启动多次完整构建。之后的编译器操作仍会
-串行执行。
-
-## 开发期更新
-
-当新增、修改或删除导致至少一个生成产物变化时，插件会在 Vite module graph 中找到并失效
-`collections.mjs`，然后发送 full reload。目前还没有单文档级的 HMR 边界。
-
-Watcher 编译失败会发送到 Vite logger 和错误 overlay。`AMAMO_MEDIA_MISSING` 这样的成功记录
-warning 只保存在 `record.diagnostics` 中，插件不会打印它们。
-
-## 生成的集合
-
-应用代码可以导入生成注册表：
+或读取生成的集合注册表：
 
 ```ts
 import { collections } from './.amamo-mdx/collections.mjs'
 
-const published = collections.posts.filter((document) => !document.frontmatter.draft)
+const published = collections.posts.filter((doc) => !doc.frontmatter.draft)
+const module = await published[0]?.load()
 ```
 
-每个注册项都包含元数据和 `load: () => import(originalMdxPath)`。Vite 会让这个延迟 import
-继续通过同一个插件。插件不读取 `index.json`；这个私有索引只供 Next loader 使用。
+当 Vite 的 `transform(source, id)` 钩子命中集合内文件时，插件会调用 `compiler.transformSource(id, source)`，输出经过 frontmatter 校验、Markdown 扩展改写、相对媒体静态导入与 Shiki 高亮的完整 JavaScript 模块。
+
+## 插件生命周期
+
+| Vite hook / 事件            | 编译器动作                                                                          |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `buildStart`                | 跨环境共享同一次启动期 `compiler.build()` Promise。                                 |
+| `transform`                 | 对属于集合的文件调用 `transformSource(id, source)`。                                |
+| `hotUpdate`                 | 根据 `filesReferencingMedia` 找出引用该媒体文件的 MDX 模块并加入热更新集合。        |
+| dev server `add` / `change` | 调用 `transform(file)`；若有产物改动，失效 `collections.mjs` 并触发 `full-reload`。 |
+| dev server `unlink`         | 调用 `remove(file)`；若有产物改动，失效 `collections.mjs` 并触发 `full-reload`。    |
+| dev `httpServer` `close`    | 注销监听并释放编译器与 Shiki 实例。                                                 |
+
+注意：Vite 插件从不读取 `index.json`（该文件专供 Next loader 使用）。
+
+## 媒体依赖热更新
+
+当 `hotUpdate` 检测到非普通文本更新的事件（例如在 `media.missing: 'warn'` 模式下，原本缺失的图片文件被创建，或已有图片被删除）时，插件会通过 `filesReferencingMedia(file)` 查出所有引用该媒体的 MDX 文档并合并到 Vite 热更新模块列表，无需手动修改 `.mdx` 文件即可自动刷新。
+
+## 开发期错误提示
+
+若文件监听触发的 `add`、`change` 或 `unlink` 失败（如 frontmatter 类型错误或 MDX 语法错误），插件会将错误输出到 `server.config.logger`，并通过 `server.hot.send({ type: 'error', ... })` 推送浏览器错误浮层。非致命 warning（如 `AMAMO_MEDIA_MISSING`）保留在 `record.diagnostics` 中，不会中断服务或刷屏日志。
 
 ## 生产构建
 
-`vite build` 执行同样的完整启动构建和逐 import transform。字节未变化的产物会保留修改时间，
-让下游工具避免无效工作。
+`vite build` 执行相同的启动构建与按导入转换流程。共享产物与 manifest 在写入前会对比文件内容，字节未变时保持原有修改时间以便下游工具跳过冗余任务。
 
-只有在可以接受重复原生/Shiki 工作时才设置 `cache: false`。与 Next 适配器不同，Vite 没有
-持久化记录也能完成 transform。
+只有在明确希望每次构建都从头运行 Rust 编译与 Shiki 高亮时才设置 `cache: false`。与 Next 适配器不同，Vite 在禁用持久化缓存的情况下也可正常转换模块。
 
-## 当前限制
+## 边界说明
 
-- 生成产物变化会触发 full reload。
-- 插件不会打印 `IBuildResult`；需要报告时请使用直接[编译器 API](/zh-CN/compiler-api/)。
-- 每次调用插件都会拥有独立编译器状态；同一份内容配置只注册一次插件。
+- 当增删改导致 `collections.mjs` 或 manifest 发生变化时，插件会失效 `collections.mjs` 并发送 `full-reload`。
+- 同一份内容配置只需注册一次 `amamoMdx(config)`；每次调用都会维护各自独立的编译器状态。
+- 如需在脚本中编程检查 `IBuildResult` 统计数字，请使用直接[编译器 API](/zh-CN/compiler-api/)。

@@ -14,6 +14,7 @@ use crate::config::{
     NativeCollectionConfig, NativeMdxConfig, NativeMediaConfig, apply_schema_defaults_and_validate,
 };
 use crate::content::{TocItem, apply_heading_ids, prepare_content};
+use crate::escape::{align_text, slice_mdast_text};
 use crate::hast::{remove_table_line_breaks, rewrite_document_anchors, rewrite_media};
 use crate::math::replace_math;
 
@@ -93,27 +94,51 @@ pub fn prepare_mdx(
     let options = mdx_options(file, config);
     let mut mdast = mdxjs::mdast_util_from_mdx(body, &options)
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
-    if let Some(ruby) = &config.ruby {
-        crate::ruby::apply(&mut mdast, ruby.lang.as_deref());
+    if config.extensions.ruby.enabled {
+        crate::ruby::apply(&mut mdast, config.extensions.ruby.lang.as_deref());
     }
-    let content = prepare_content(&mut mdast, config.extensions.heading_ids);
+    let abbreviations = crate::abbreviations::extract_definitions(
+        &mut mdast,
+        body,
+        &config.extensions.abbreviations,
+    );
+    let content = prepare_content(&mut mdast, &config.extensions);
     let reading_words = reading_units(&mdast);
     let mut code_blocks = Vec::new();
     if highlight {
         collect_code_blocks(&mdast, document_id, &mut code_blocks);
     }
     if config.hard_breaks {
-        apply_hard_breaks(&mut mdast);
+        apply_hard_breaks(&mut mdast, body);
     }
     let mut tree = mdxjs::mdast_util_to_hast(&mdast);
+    crate::alerts::apply(&mut tree, body, &config.extensions.alerts);
+    crate::containers::apply(
+        &mut tree,
+        body,
+        &config.extensions.containers,
+        config.hard_breaks,
+    );
     if config.extensions.definition_lists {
         crate::definition_lists::apply(&mut tree, body, config.hard_breaks);
     }
+    crate::figures::apply(&mut tree, &config.extensions.figures);
+    crate::wiki_links::apply(&mut tree, body, &config.extensions.wiki_links);
+    crate::inline_marks::apply(&mut tree, body, &config.extensions);
+    if config.extensions.abbreviations.enabled {
+        crate::abbreviations::apply(&mut tree, &abbreviations, body);
+    }
+    crate::smartypants::apply(&mut tree, body, &config.extensions.smartypants);
     rewrite_document_anchors(&mut tree, document_id);
     replace_math(&mut tree, file, &config.math)?;
     remove_table_line_breaks(&mut tree);
     let media = rewrite_media(&mut tree, root, Path::new(file), media)?;
-    let toc = apply_heading_ids(&mut tree, &content.headings);
+    let toc = apply_heading_ids(
+        &mut tree,
+        &content.headings,
+        &config.extensions.autolink_headings,
+    );
+    crate::links::apply_external_links(&mut tree, &config.extensions.external_links);
 
     Ok(PreparedMdx {
         code_blocks,
@@ -128,7 +153,7 @@ pub fn prepare_mdx(
     })
 }
 
-fn apply_hard_breaks(node: &mut markdown::mdast::Node) {
+fn apply_hard_breaks(node: &mut markdown::mdast::Node, source: &str) {
     let Some(children) = node.children_mut() else {
         return;
     };
@@ -137,24 +162,46 @@ fn apply_hard_breaks(node: &mut markdown::mdast::Node) {
         if let markdown::mdast::Node::Text(text) = &child
             && (text.value.contains('\n') || text.value.contains('\r'))
         {
-            let normalized = text.value.replace("\r\n", "\n").replace('\r', "\n");
-            let parts = normalized.split('\n').collect::<Vec<_>>();
-            for (index, part) in parts.iter().enumerate() {
-                if !part.is_empty() {
-                    children.push(markdown::mdast::Node::Text(markdown::mdast::Text {
-                        value: (*part).into(),
-                        position: None,
-                    }));
-                }
-                if index + 1 < parts.len() {
+            let alignment = align_text(&text.value, text.position.as_ref(), source);
+            let bytes = text.value.as_bytes();
+            let mut start = 0usize;
+            let mut index = 0usize;
+            while index < bytes.len() {
+                if matches!(bytes[index], b'\n' | b'\r') {
+                    if index > start {
+                        children.push(markdown::mdast::Node::Text(slice_mdast_text(
+                            text,
+                            start,
+                            index,
+                            source,
+                            alignment.as_ref(),
+                        )));
+                    }
                     children.push(markdown::mdast::Node::Break(markdown::mdast::Break {
                         position: None,
                     }));
+                    if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                    start = index;
+                } else {
+                    index += 1;
                 }
+            }
+            if start < bytes.len() {
+                children.push(markdown::mdast::Node::Text(slice_mdast_text(
+                    text,
+                    start,
+                    bytes.len(),
+                    source,
+                    alignment.as_ref(),
+                )));
             }
             continue;
         }
-        apply_hard_breaks(&mut child);
+        apply_hard_breaks(&mut child, source);
         children.push(child);
     }
 }
@@ -437,9 +484,18 @@ fn mdx_options(file: &str, config: &NativeMdxConfig) -> mdxjs::Options {
     } else {
         Some(config.provider_import_source.clone())
     };
+    options.parse.constructs.gfm_autolink_literal =
+        config.extensions.autolink_literals.unwrap_or(config.gfm);
     options.parse.constructs.gfm_footnote_definition = config.extensions.footnotes;
     options.parse.constructs.gfm_label_start_footnote = config.extensions.footnotes;
+    options.parse.constructs.gfm_strikethrough =
+        config.extensions.strikethrough.unwrap_or(config.gfm);
+    options.parse.constructs.gfm_table = config.extensions.tables.unwrap_or(config.gfm);
     options.parse.constructs.gfm_task_list_item = config.extensions.task_lists;
+    options.parse.gfm_strikethrough_single_tilde = config
+        .extensions
+        .single_tilde_strikethrough
+        .unwrap_or(!config.extensions.subscripts);
     options.parse.constructs.math_flow = config.math.enabled;
     options.parse.constructs.math_text = config.math.enabled;
     options.parse.math_text_single_dollar = config.math.single_dollar;
@@ -561,7 +617,6 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
-            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/hello",
@@ -602,7 +657,6 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
-            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/table",
@@ -628,7 +682,6 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
-            ruby: None,
         };
         let prepared = prepare_mdx(
             "posts/hello",
@@ -668,7 +721,6 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
-            ruby: None,
         };
         let media = NativeMediaConfig::default();
 
@@ -714,7 +766,6 @@ mod tests {
             jsx_import_source: "react".into(),
             math: NativeMathConfig::default(),
             provider_import_source: String::new(),
-            ruby: None,
         };
         let media = NativeMediaConfig {
             missing: MediaMissing::Error,

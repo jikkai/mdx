@@ -1,11 +1,10 @@
 ---
-description: 受支持的平台包、原生加载错误和运行时要求。
+description: 预编译 napi-rs 平台包列表、按需加载顺序、原生加载错误码与 Node.js 运行时要求。
 ---
 
 # 原生目标
 
-发布包会根据当前操作系统、架构和 Linux libc 加载一个 napi-rs 二进制。包内不提供 JavaScript
-或 WASI 实现。
+`@amamo/mdx` 为七个平台提供预编译的 `napi-rs` 原生二进制模块。MDX 解析、frontmatter schema 校验、RaTeX 数学排版与 JS 模块生成均不存在 JavaScript 或 WASI 回退实现。
 
 ## 受支持目标
 
@@ -19,28 +18,27 @@ description: 受支持的平台包、原生加载错误和运行时要求。
 | `x86_64-unknown-linux-musl`  | `@amamo/mdx-linux-x64-musl`   | Linux x64 musl    |
 | `x86_64-pc-windows-msvc`     | `@amamo/mdx-win32-x64-msvc`   | Windows x64       |
 
-## 绑定何时加载
+Linux 下通过检查 `process.report.getReport().header.glibcVersionRuntime` 判断 `gnu` 与 `musl`。
 
-`createCompiler()` 会归一化配置，也可能初始化 Shiki，但不会加载 Rust。匹配的原生二进制会在
-第一次调用 `build()` 或 `transform()` 时延迟加载。平台包必须与根包版本完全相同。
+## 加载顺序与错误码
 
-| 顶层错误                   | 含义                                        |
-| -------------------------- | ------------------------------------------- |
-| `AMAMO_NATIVE_UNSUPPORTED` | OS 或 CPU 没有已知 target 映射。            |
-| `AMAMO_NATIVE_UNAVAILABLE` | target 已知，但本地和平台包绑定都无法加载。 |
+`createCompiler()` 阶段仅执行配置归一化与可选的 Shiki 初始化；直到首次调用 `build()`、`transform()` 或 `remove()` 时，`native.cjs` 才会按以下顺序加载原生绑定：
 
-平台包版本不匹配时，`AMAMO_NATIVE_VERSION_MISMATCH` 位于 `AMAMO_NATIVE_UNAVAILABLE` 的
-aggregate cause 中，不是顶层 loader 错误。
+1. 优先尝试加载本地开发构建产物 `./index.<target>.node`；
+2. 回退加载可选依赖 `@amamo/mdx-<target>`，并严格校验其 `package.json` 版本与 `@amamo/mdx` 根包一致。
 
-如果依赖是在另一台机器上安装的，请在当前目标重新安装。可以复用包管理器缓存，但不要复制
-`node_modules`。
+| 错误码                          | 含义                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------ |
+| `AMAMO_NATIVE_UNSUPPORTED`      | 当前操作系统或 CPU 架构不在受支持目标列表中。                                              |
+| `AMAMO_NATIVE_UNAVAILABLE`      | 目标在支持列表中，但本地与平台包原生模块均无法加载。                                       |
+| `AMAMO_NATIVE_VERSION_MISMATCH` | 位于 `AMAMO_NATIVE_UNAVAILABLE` 的 `AggregateError` cause 内，表示平台包版本与根包不一致。 |
 
-## Node.js 要求
+跨操作系统、CPU 架构或 Linux libc 部署（例如制作 Docker 镜像）时，请直接在目标环境中重新执行依赖安装，不要复制宿主机的 `node_modules`。
 
-根包和平台包要求使用 Node.js 20.19 或更新版本。
+## Node.js 版本要求
 
-## Shiki 不能替代原生绑定
+`@amamo/mdx` 根包以及全部 7 个 `@amamo/mdx-*` 平台包均要求 **Node.js 20.19** 或更新版本。
 
-`highlight.engine` 只决定围栏代码块如何高亮。选择 `javascript` 不会为 MDX 编译提供
-JavaScript 回退；应用仍然需要上表中匹配当前运行环境的平台包。高亮选项见
-[配置参考](/zh-CN/configuration/)。
+## Shiki 引擎与原生绑定的区别
+
+`highlight.engine`（`'oniguruma'` 或 `'javascript'`）只控制 Shiki 高亮代码块时使用的正则引擎。选择 `'javascript'` **不会**免除对上述原生平台包的依赖。高亮配置详见[配置参考](/zh-CN/configuration/#语法高亮)。

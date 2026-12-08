@@ -1,9 +1,15 @@
 use std::collections::HashMap;
 
 use markdown::mdast::{AttributeContent, AttributeValue, Node};
-use mdxjs::hast::{Node as HastNode, PropertyValue};
+use mdxjs::hast::{Element as HastElement, Node as HastNode, PropertyValue, Text as HastText};
 use serde::Serialize;
 use unicode_general_category::{GeneralCategory, get_general_category};
+
+use crate::alerts::is_alert_marker_line;
+use crate::config::{
+    AutolinkHeadingBehavior, NativeAutolinkHeadingsConfig, NativeMdxExtensionsConfig,
+};
+use crate::containers::is_container_fence_line;
 
 #[derive(Debug)]
 pub struct PreparedContent {
@@ -65,22 +71,26 @@ impl Slugger {
     }
 }
 
-pub fn prepare_content(tree: &mut Node, heading_ids: bool) -> PreparedContent {
+pub fn prepare_content(tree: &mut Node, extensions: &NativeMdxExtensionsConfig) -> PreparedContent {
     let mut headings = Vec::new();
-    if heading_ids {
+    if extensions.heading_ids {
         collect_headings(tree, &mut Slugger::default(), &mut headings);
     }
-    let structured_data = extract_structured_data(tree, &headings);
+    let structured_data = extract_structured_data(tree, &headings, extensions);
     PreparedContent {
         headings,
         structured_data,
     }
 }
 
-pub fn apply_heading_ids(tree: &mut HastNode, headings: &[Heading]) -> Vec<TocItem> {
+pub fn apply_heading_ids(
+    tree: &mut HastNode,
+    headings: &[Heading],
+    autolink: &NativeAutolinkHeadingsConfig,
+) -> Vec<TocItem> {
     let mut index = 0;
     let mut toc = Vec::with_capacity(headings.len());
-    apply_heading_ids_inner(tree, headings, &mut index, &mut toc);
+    apply_heading_ids_inner(tree, headings, autolink, &mut index, &mut toc);
     toc
 }
 
@@ -122,7 +132,7 @@ fn take_custom_id(children: &mut [Node]) -> Option<String> {
     Some(id)
 }
 
-fn github_slug(value: &str) -> String {
+pub(crate) fn github_slug(value: &str) -> String {
     value
         .chars()
         .flat_map(char::to_lowercase)
@@ -179,7 +189,11 @@ fn flatten_node(node: &Node) -> String {
     }
 }
 
-fn extract_structured_data(tree: &Node, headings: &[Heading]) -> StructuredData {
+fn extract_structured_data(
+    tree: &Node,
+    headings: &[Heading],
+    extensions: &NativeMdxExtensionsConfig,
+) -> StructuredData {
     let mut data = StructuredData {
         contents: Vec::new(),
         headings: Vec::new(),
@@ -189,6 +203,7 @@ fn extract_structured_data(tree: &Node, headings: &[Heading]) -> StructuredData 
     extract_structured_data_inner(
         tree,
         headings,
+        extensions,
         &mut heading_index,
         &mut last_heading,
         &mut data,
@@ -199,6 +214,7 @@ fn extract_structured_data(tree: &Node, headings: &[Heading]) -> StructuredData 
 fn extract_structured_data_inner(
     node: &Node,
     headings: &[Heading],
+    extensions: &NativeMdxExtensionsConfig,
     heading_index: &mut usize,
     last_heading: &mut Option<String>,
     data: &mut StructuredData,
@@ -224,7 +240,8 @@ fn extract_structured_data_inner(
         Node::Blockquote(_) | Node::Paragraph(_) | Node::TableCell(_)
     ) || matches!(node, Node::MdxJsxFlowElement(element) if element.children.is_empty());
     if selected {
-        let content = render_node(node).trim().to_owned();
+        let raw_content = render_node(node);
+        let content = clean_structured_content(node, &raw_content, extensions);
         if !content.is_empty() {
             data.contents.push(StructuredDataContent {
                 content,
@@ -236,9 +253,65 @@ fn extract_structured_data_inner(
 
     if let Some(children) = node.children() {
         for child in children {
-            extract_structured_data_inner(child, headings, heading_index, last_heading, data);
+            extract_structured_data_inner(
+                child,
+                headings,
+                extensions,
+                heading_index,
+                last_heading,
+                data,
+            );
         }
     }
+}
+
+fn clean_structured_content(
+    node: &Node,
+    rendered: &str,
+    extensions: &NativeMdxExtensionsConfig,
+) -> String {
+    let trimmed = rendered.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    if extensions.containers.enabled && matches!(node, Node::Paragraph(_)) {
+        let kept: Vec<&str> = trimmed
+            .lines()
+            .filter(|line| !is_container_fence_line(line, extensions.containers.names.as_deref()))
+            .collect();
+        return kept.join("\n").trim().to_owned();
+    }
+
+    if extensions.alerts.enabled && matches!(node, Node::Blockquote(_)) {
+        let mut lines = trimmed.lines();
+        if let Some(first_line) = lines.next() {
+            let stripped = first_line.strip_prefix("> ").unwrap_or(first_line);
+            if is_alert_marker_line(
+                stripped,
+                &extensions.alerts.types,
+                extensions.alerts.foldable,
+            ) {
+                let mut kept = Vec::new();
+                if let Some(close) = stripped.find(']') {
+                    let mut after = &stripped[close + 1..];
+                    if extensions.alerts.foldable
+                        && let Some(next) = after.strip_prefix(['-', '+'])
+                    {
+                        after = next;
+                    }
+                    let title = after.trim();
+                    if !title.is_empty() {
+                        kept.push(format!("> {title}"));
+                    }
+                }
+                kept.extend(lines.map(str::to_owned));
+                return kept.join("\n").trim().to_owned();
+            }
+        }
+    }
+
+    trimmed.to_owned()
 }
 
 fn render_children(children: &[Node]) -> String {
@@ -344,6 +417,7 @@ fn escape_attribute(value: &str) -> String {
 fn apply_heading_ids_inner(
     node: &mut HastNode,
     headings: &[Heading],
+    autolink: &NativeAutolinkHeadingsConfig,
     index: &mut usize,
     toc: &mut Vec<TocItem>,
 ) {
@@ -367,19 +441,92 @@ fn apply_heading_ids_inner(
             title: element.children.clone(),
             url: format!("#{}", heading.id),
         });
+        if autolink.enabled && !heading.id.is_empty() {
+            inject_heading_anchor(element, &heading.id, autolink);
+        }
         return;
     }
 
     if let Some(children) = node.children_mut() {
         for child in children {
-            apply_heading_ids_inner(child, headings, index, toc);
+            apply_heading_ids_inner(child, headings, autolink, index, toc);
         }
     }
+}
+
+fn inject_heading_anchor(
+    element: &mut HastElement,
+    id: &str,
+    autolink: &NativeAutolinkHeadingsConfig,
+) {
+    let href = format!("#{id}");
+    match autolink.behavior {
+        AutolinkHeadingBehavior::Wrap => {
+            if contains_anchor(&element.children) {
+                return;
+            }
+            let wrapped = std::mem::take(&mut element.children);
+            element.children.push(HastNode::Element(HastElement {
+                tag_name: "a".into(),
+                properties: vec![
+                    ("href".into(), PropertyValue::String(href)),
+                    (
+                        "className".into(),
+                        PropertyValue::SpaceSeparated(vec!["amamo-heading-anchor".into()]),
+                    ),
+                ],
+                children: wrapped,
+                position: None,
+            }));
+        }
+        AutolinkHeadingBehavior::Prepend => {
+            element
+                .children
+                .insert(0, build_marker_anchor(&href, &autolink.label));
+        }
+        AutolinkHeadingBehavior::Append => {
+            element
+                .children
+                .push(build_marker_anchor(&href, &autolink.label));
+        }
+    }
+}
+
+fn build_marker_anchor(href: &str, label: &str) -> HastNode {
+    HastNode::Element(HastElement {
+        tag_name: "a".into(),
+        properties: vec![
+            ("href".into(), PropertyValue::String(href.to_owned())),
+            (
+                "className".into(),
+                PropertyValue::SpaceSeparated(vec!["amamo-heading-anchor".into()]),
+            ),
+            ("ariaHidden".into(), PropertyValue::String("true".into())),
+            ("tabIndex".into(), PropertyValue::String("-1".into())),
+        ],
+        children: vec![HastNode::Text(HastText {
+            value: label.to_owned(),
+            position: None,
+        })],
+        position: None,
+    })
+}
+
+fn contains_anchor(nodes: &[HastNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        HastNode::Element(element) if element.tag_name == "a" => true,
+        HastNode::MdxJsxElement(element) if element.name.as_deref() == Some("a") => true,
+        _ => node
+            .children()
+            .is_some_and(|children| contains_anchor(children)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use crate::config::{NativeAutolinkHeadingsConfig, NativeMdxExtensionsConfig};
 
     use super::{apply_heading_ids, prepare_content};
 
@@ -388,9 +535,17 @@ mod tests {
         let source = "## Route *Planning* [#route]\n\n## A/B\n\n## A  B\n\n## foo_bar\n\n## Repeat\n\n## Repeat\n\n## ![Map](map.png)\n";
         let options = mdxjs::Options::gfm();
         let mut mdast = mdxjs::mdast_util_from_mdx(source, &options).unwrap();
-        let content = prepare_content(&mut mdast, true);
+        let extensions = NativeMdxExtensionsConfig {
+            heading_ids: true,
+            ..Default::default()
+        };
+        let content = prepare_content(&mut mdast, &extensions);
         let mut hast = mdxjs::mdast_util_to_hast(&mdast);
-        let toc = apply_heading_ids(&mut hast, &content.headings);
+        let toc = apply_heading_ids(
+            &mut hast,
+            &content.headings,
+            &NativeAutolinkHeadingsConfig::default(),
+        );
 
         assert_eq!(
             toc.iter().map(|item| item.url.as_str()).collect::<Vec<_>>(),
@@ -420,7 +575,11 @@ mod tests {
         let source = "## Route *Planning* [#route]\n\nA **bold** [link](https://example.com) with `code` and ![alt](x.png).\n\n> Quote *text*.\n\n| A | B |\n| - | - |\n| one | two |\n\n<Tabs>Inside **tabs**.</Tabs>\n\n<Callout type=\"warn\" foo={bar} enabled />\n";
         let options = mdxjs::Options::gfm();
         let mut mdast = mdxjs::mdast_util_from_mdx(source, &options).unwrap();
-        let content = prepare_content(&mut mdast, true);
+        let extensions = NativeMdxExtensionsConfig {
+            heading_ids: true,
+            ..Default::default()
+        };
+        let content = prepare_content(&mut mdast, &extensions);
 
         assert_eq!(
             serde_json::to_value(content.structured_data).unwrap(),

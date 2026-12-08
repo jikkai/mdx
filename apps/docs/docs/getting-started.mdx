@@ -1,185 +1,213 @@
 ---
-description: Install @amamo/mdx, define one collection, compile a document, and use the generated output.
+description: Install @amamo/mdx, define a collection schema, enable optional Markdown extensions, wire Vite or Next, and import compiled documents.
 ---
 
 # Getting started
 
-This guide starts with one `content/posts/hello.mdx` file and ends with a host-importable module,
-collection registry, and companion declaration file.
+This walkthrough takes you from an empty content folder to imported MDX components, typed collection metadata, and generated JSON manifests.
 
 ## Requirements
 
-- **Node.js 20.19 or newer.** This is the package's declared engine floor.
-- **A supported native target.** The binding has no JavaScript or WASI fallback. See [Native
-  targets](/native-targets/).
-- **React 19 in the host application.** The default `jsxImportSource` is `react`.
-- **Trusted MDX authors.** Compiled MDX can execute JavaScript in the host application.
+- **Node.js 20.19** or newer.
+- A **[supported native target](/native-targets/)** (no JavaScript or WASI fallback).
+- **React 19** in the host app when using the default `'react'` `jsxImportSource`.
+- **Trusted MDX authors**, because MDX modules can execute JavaScript when imported or rendered.
 
-## Install
+## Setup
 
-<InstallTabs packageName="@amamo/mdx" />
+<Steps>
+  <Step title="Install @amamo/mdx">
+    <InstallTabs packageName="@amamo/mdx" />
 
-The published root package selects a matching platform package during installation. Do not copy a
-`node_modules` directory between operating systems, CPU architectures, or Linux libc variants.
+    The package manager installs the matching `@amamo/mdx-*` native package for your OS, CPU, and
+    Linux libc. Reinstall dependencies when moving to a different platform rather than copying
+    `node_modules`.
 
-## Add a document
+  </Step>
 
-Create the collection directory and a first document:
+  <Step title="Create your first document">
+    Create `content/posts/hello.mdx`:
 
-```mdx
----
-title: Hello
----
+    ```mdx
+    ---
+    title: Hello @amamo/mdx
+    publishedAt: 2026-08-15
+    ---
 
-# Hello
+    # Welcome
 
-This document is compiled by @amamo/mdx.
-```
+    This document compiles at build time with ==highlighted prose== and H~2~O.
 
-Save it as `content/posts/hello.mdx`.
+    > [!TIP]
+    > Optional Markdown extensions emit standard semantic HTML without inline styles.
+    ```
 
-## Define the collection
+  </Step>
 
-Collection schemas use the package's Zod-compatible `z.object`; every other configuration value
-must be plain serializable data. `defineConfig` is an identity helper that exposes the config shape
-to TypeScript-aware tooling; schema conversion, validation, and defaults are applied when a compiler
-or adapter is created.
+  <Step title="Define collections in amamo.config.mjs">
+    `defineConfig` preserves type information without mutating your config. Validation, defaults, and
+    JSON Schema conversion happen when the compiler or adapter initializes.
 
-```js
-// amamo.config.mjs
-import { defineConfig, z } from '@amamo/mdx'
+    ```js
+    // amamo.config.mjs
+    import { defineConfig, z } from '@amamo/mdx'
 
-export default defineConfig({
-  root: import.meta.dirname,
-  collections: {
-    posts: {
-      directory: 'content/posts',
-      schema: z.object({ title: z.string() }),
-    },
-  },
-  manifests: {
-    public: {
-      output: '.amamo-mdx/public.json',
-      fields: {
-        key: 'key',
-        slug: 'slug',
-        title: 'title',
+    export default defineConfig({
+      root: import.meta.dirname,
+      collections: {
+        posts: {
+          directory: 'content/posts',
+          schema: z.object({
+            title: z.string(),
+            publishedAt: z.string().optional(),
+            draft: z.boolean().default(false),
+          }),
+        },
       },
-    },
-  },
-})
-```
+      derived: {
+        readingTime: true,
+      },
+      mdx: {
+        extensions: {
+          alerts: true,
+          headingIds: true,
+          mark: true,
+          subscripts: true,
+        },
+      },
+      manifests: {
+        public: {
+          output: '.amamo-mdx/public.json',
+          fields: {
+            key: 'key',
+            slug: 'slug',
+            title: 'title',
+            readingTime: 'derived.readingTime',
+          },
+        },
+      },
+    })
+    ```
 
-The `content/posts` directory must exist before a full build. Relative collection, cache, generated,
-and manifest paths are resolved from `root`.
+    The collection `directory` must exist before running a full build. All relative paths (`directory`,
+    `generatedDirectory`, `cache.directory`, and `manifests.*.output`) resolve from `root`.
 
-## Choose who owns the build
+  </Step>
 
-### Vite
+  <Step title="Connect Vite, Next, or a custom build script">
+    <Tabs defaultValue="vite">
+      <Tab label="Vite 8" value="vite">
+        ```ts
+        // vite.config.ts
+        import { amamoMdx } from '@amamo/mdx/vite'
+        import { defineConfig } from 'vite'
 
-```ts
-// vite.config.ts
-import { amamoMdx } from '@amamo/mdx/vite'
-import { defineConfig } from 'vite'
+        import amamo from './amamo.config.mjs'
 
-import amamo from './amamo.config.mjs'
+        export default defineConfig({
+          plugins: [amamoMdx(amamo)],
+        })
+        ```
 
-export default defineConfig({ plugins: [amamoMdx(amamo)] })
-```
+        Vite runs a startup build, transforms imported MDX files directly, tracks referenced Markdown
+        media files in HMR, and refreshes generated outputs when documents change.
+      </Tab>
 
-Vite runs a full startup build, transforms imported content directly, and uses its watcher for add,
-change, and unlink events.
+      <Tab label="Next 16" value="next">
+        ```ts
+        // next.config.ts
+        import { withAmamoMdx } from '@amamo/mdx/next'
 
-### Next
+        import amamo from './amamo.config.mjs'
 
-```ts
-// next.config.ts
-import { withAmamoMdx } from '@amamo/mdx/next'
+        export default withAmamoMdx(amamo)({
+          reactStrictMode: true,
+        })
+        ```
 
-import amamo from './amamo.config.mjs'
+        Next runs `scan()` + a recursive watcher in `next dev` (compiling MDX on demand via the
+        loader) and runs a full `build()` during `next build`. Persistent caching (`cache`) must stay
+        enabled for Next.
+      </Tab>
 
-export default withAmamoMdx(amamo)({ reactStrictMode: true })
-```
+      <Tab label="Direct API" value="api">
+        ```js
+        // build-content.mjs
+        import { createCompiler } from '@amamo/mdx'
 
-Next builds the persistent cache before development or production bundling, then registers a
-read-only loader for Turbopack and Webpack. Keep the cache enabled for this adapter.
+        import amamo from './amamo.config.mjs'
 
-### Direct API
+        const compiler = await createCompiler(amamo)
+        try {
+          const result = await compiler.build()
+          console.log(result)
+        } finally {
+          await compiler.dispose()
+        }
+        ```
 
-```js
-// build-content.mjs
-import { createCompiler } from '@amamo/mdx'
+        Run with `node build-content.mjs`. Always run `build()` before calling incremental
+        `transform()` or `remove()` when shared outputs must include the whole collection.
+      </Tab>
+    </Tabs>
 
-import amamo from './amamo.config.mjs'
+  </Step>
 
-const compiler = await createCompiler(amamo)
-try {
-  const result = await compiler.build()
-  console.log(result)
-} finally {
-  await compiler.dispose()
-}
-```
+  <Step title="Import content in your application">
+    Import an MDX file directly like any UI component:
 
-Run it with:
+    ```tsx
+    import Post, { frontmatter, readingTime, toc } from './content/posts/hello.mdx'
 
-```sh
-node build-content.mjs
-```
+    export function Page() {
+      return (
+        <main>
+          <h1>{frontmatter.title}</h1>
+          <p>{readingTime.minutes} min read</p>
+          <Post />
+        </main>
+      )
+    }
+    ```
 
-Call `build()` before `transform()` or `remove()` when generated outputs must represent the whole
-collection. The incremental methods update the compiler's current in-memory record set; they do not
-discover missing siblings by themselves.
+    Or query the generated registry and lazy-load matching documents:
 
-## Import content
+    ```ts
+    import { collections } from './.amamo-mdx/collections.mjs'
 
-Inside a configured Vite or Next application, import an MDX file like a module:
+    const published = collections.posts.filter((doc) => !doc.frontmatter.draft)
+    const hello = published.find((doc) => doc.slug === 'hello')
+    const module = await hello?.load()
+    ```
 
-```tsx
-import Post, { frontmatter } from './content/posts/hello.mdx'
+    `load()` imports the source `.mdx` file, so it must execute inside a bundler configured with the
+    Vite plugin or Next loader.
 
-export function Page() {
-  return (
-    <main>
-      <h1>{frontmatter.title}</h1>
-      <Post />
-    </main>
-  )
-}
-```
+  </Step>
+</Steps>
 
-Or import the generated collection registry from application code:
+## Generated directory layout
 
-```ts
-import { collections } from './.amamo-mdx/collections.mjs'
+With the configuration above, building produces:
 
-const hello = collections.posts.find((document) => document.slug === 'hello')
-const module = await hello?.load()
-```
+<FileTree>
+  <FileTreeFolder name=".amamo-mdx">
+    <FileTreeFolder name="cache">
+      <FileTreeFile name="<blake3-prefix>/<key>.cache" />
+    </FileTreeFolder>
+    <FileTreeFile name="collections.d.mts" />
+    <FileTreeFile name="collections.mjs" />
+    <FileTreeFile name="index.json" />
+    <FileTreeFile name="public.json" />
+  </FileTreeFolder>
+</FileTree>
 
-The `load()` function imports the original MDX path, so it must run through a host that has the Vite
-plugin or Next loader configured.
+- `collections.mjs`: Deterministically sorted document metadata (`derived`, `frontmatter`, `key`, `locale`, `slug`) plus `load()`.
+- `collections.d.mts`: Companion TypeScript declarations importing `IStructuredData` and `ITocItem`.
+- `index.json`: Versioned Next loader index (ignored by Vite).
+- `cache/`: Reusable compiled module records (including Shiki output).
+- `public.json`: Your configured manifest (can be placed anywhere via `manifests.*.output`).
 
-## Generated files
+Add `.amamo-mdx/` to `.gitignore` unless you intentionally commit generated build outputs.
 
-With the config above, the first build writes:
-
-```text
-.amamo-mdx/
-  cache/
-  collections.d.mts
-  collections.mjs
-  index.json
-  public.json
-```
-
-- `collections.mjs` contains sorted metadata and lazy imports.
-- `collections.d.mts` is emitted as a companion declaration file for the registry.
-- `index.json` maps source paths to cache records for the Next loader; Vite does not read it.
-- `cache/` contains reusable compiled records, including highlighted output.
-- `public.json` is the configured manifest. A different `output` may place a manifest elsewhere.
-
-Add `.amamo-mdx/` to the host repository's ignore file. Unchanged shared files and manifests are not
-rewritten.
-
-Next, read [Configuration](/configuration/) for every available option and its default.
+Next, explore the [Configuration reference](/configuration/) or the [Markdown extensions guide](/markdown-extensions/).

@@ -1,12 +1,10 @@
 ---
-description: Exact defaults and behavior for collections, MDX, math, highlighting, media, derived fields, manifests, cache, and generated output.
+description: Complete configuration reference for collections, MDX extensions, RaTeX math, Shiki highlighting, media rewriting, derived metadata, JSON manifests, and caching.
 ---
 
 # Configuration
 
-`defineConfig` returns its argument unchanged. `normalizeConfig` is the runtime boundary: it converts
-Zod collection schemas to JSON Schema, rejects other non-plain data, applies defaults, resolves
-paths, and returns the `IAmamoMDXConfig` used by every compiler and adapter.
+`defineConfig` returns its argument unchanged for TypeScript inference. `normalizeConfig` is the runtime boundary: it verifies plain serializable data, converts Zod collection schemas to JSON Schema Draft 2020-12, validates extension rules, resolves paths from `root`, and produces `IAmamoMDXConfig`.
 
 ```ts
 import { defineConfig, z } from '@amamo/mdx'
@@ -25,21 +23,19 @@ At least one collection is required.
 
 ## Top-level keys
 
-| Key                  | Default           | Purpose                                                  |
-| -------------------- | ----------------- | -------------------------------------------------------- |
-| `root`               | `process.cwd()`   | Base for relative configuration paths.                   |
-| `collections`        | required          | Content directories, schemas, locales, and slugs.        |
-| `mdx`                | see below         | MDX syntax, math, and JSX runtime options.               |
-| `highlight`          | Shiki enabled     | Syntax highlighting policy. Use `false` to disable.      |
-| `media`              | rewriting enabled | Markdown media import policy. Use `false` to disable.    |
-| `derived`            | all disabled      | Reading time and last-modified metadata.                 |
-| `manifests`          | `{}`              | Named JSON projections.                                  |
-| `cache`              | enabled           | Persistent compiled records. Use `false` to disable.     |
-| `generatedDirectory` | `.amamo-mdx`      | Registry, declaration, and private Next index directory. |
+| Key                  | Default       | Purpose                                            |
+| -------------------- | ------------- | -------------------------------------------------- |
+| `root`               | `cwd()`       | Base directory for resolving relative paths        |
+| `collections`        | required      | Content directories, schemas, locales, and slugs   |
+| `mdx`                | see below     | GFM, Markdown extensions, math, and JSX runtime    |
+| `highlight`          | Shiki enabled | Code highlighting policy (`false` disables)        |
+| `media`              | enabled       | Relative media import rewriting (`false` disables) |
+| `derived`            | all `false`   | Build-time `readingTime` and `lastModified`        |
+| `manifests`          | `{}`          | Named JSON projections written to custom paths     |
+| `cache`              | enabled       | BLAKE3 + Zstd compiled cache (`false` disables)    |
+| `generatedDirectory` | `.amamo-mdx`  | Shared `collections.mjs`, `.d.mts`, and index dir  |
 
-Apart from collection Zod schemas, functions, symbols, accessors, class instances, cycles,
-`undefined`, `bigint`, and non-finite numbers are rejected. This check runs after your configuration
-module itself has been imported; it does not sandbox that module.
+Outside `collections.*.schema`, functions, symbols, getters/setters, class instances, cyclic references, `undefined`, `bigint`, and non-finite numbers throw `AMAMO_CONFIG_NOT_SERIALIZABLE`. Validation runs in memory after your config module is imported.
 
 ## Collections
 
@@ -60,100 +56,223 @@ collections: {
 }
 ```
 
-| Key               | Default             | Behavior                                                         |
-| ----------------- | ------------------- | ---------------------------------------------------------------- |
-| `directory`       | required            | Resolved from `root`; the directory must exist before `build()`. |
-| `extensions`      | `['.mdx']`          | Included suffixes. Every value must begin with `.`.              |
-| `locales`         | none                | Optional filename-based locale mapping.                          |
-| `schema`          | required            | Zod object schema for YAML frontmatter.                          |
-| `slug.indexNames` | `['index', 'page']` | Basenames omitted from the derived slug.                         |
+| Key               | Default             | Purpose                                             |
+| ----------------- | ------------------- | --------------------------------------------------- |
+| `directory`       | required            | Content folder (relative to `root`); must exist     |
+| `extensions`      | `['.mdx']`          | Non-empty list of file suffixes starting with `.`   |
+| `locales`         | none                | Optional `{ default, names }` suffix locale routing |
+| `schema`          | required            | Object schema (`shape` + `toJSONSchema()`)          |
+| `slug.indexNames` | `['index', 'page']` | Index basenames stripped when deriving `slug`       |
 
-The package keeps Zod internal and exposes its compatible `z` builder. The config boundary is the
-structural `IFrontmatterSchema` interface, so another compatible object schema can also be passed.
-The object schema is converted to JSON Schema Draft 2020-12; raw JSON Schema objects are rejected.
-Rust applies `.default()` values before validation, but it does not run Zod parsing, coercion,
-transforms, or custom refinements. Use JSON-Schema-representable types and built-in checks. Validation
-diagnostics may contain submitted values; do not expose raw build errors to untrusted users.
+`@amamo/mdx` re-exports a Zod-compatible `z` builder matching the structural `IFrontmatterSchema` interface. Rust injects JSON Schema `.default(...)` values recursively before Draft 2020-12 validation, but does **not** run Zod `.transform()`, coercion, or custom `.refine()` functions. Keep schemas representable in JSON Schema.
 
-When locales are configured, an unsuffixed file uses the default locale. A recognized suffix such as
-`page.zh-CN.mdx` selects that locale. The default locale must appear in `names`. Document identity is
-derived as follows:
+When `locales` is set, `locales.default` must appear in `locales.names`. Files without a recognized locale suffix fall back to `default`:
 
 ```text
-posts/guide.mdx          -> slug "guide", key "en:guide", locale "en"
+posts/guide.mdx          -> slug "guide", key "en:guide",    locale "en"
 posts/guide.zh-CN.mdx    -> slug "guide", key "zh-CN:guide", locale "zh-CN"
-posts/index.mdx          -> slug "/",     key "en:/",     locale "en"
+posts/index.mdx          -> slug "/",     key "en:/",        locale "en"
 ```
 
-Without locale config, the key equals the slug. A full build rejects duplicate keys within a
-collection.
+Without `locales`, `key` equals `slug` and `locale` is omitted. Duplicate `(collection, key)` pairs fail `build()` with `AMAMO_DOCUMENT_DUPLICATE_KEY`.
 
-> The Next adapter currently registers only `*.mdx`. Custom collection extensions can be handled by
-> the direct compiler and Vite plugin, but not by the built-in Next loader.
+<Callout title="Next adapter extension limit" variant="note">
+  The built-in Next loader matches `*.mdx` only. Custom `extensions` such as `.md` work in Vite and
+  the direct compiler API, not in the built-in Next loader.
+</Callout>
 
 ## MDX
 
 ```ts
 mdx: {
-  extensions: {
-    definitionLists: false,
-    footnotes: true,
-    headingIds: false,
-    taskLists: true,
-  },
   gfm: true,
   hardBreaks: false,
   jsxImportSource: 'react',
-  math: false,
   providerImportSource: '',
+  math: false,
+  extensions: {},
 }
 ```
 
-| Key                    | Default   | Behavior                                                                |
-| ---------------------- | --------- | ----------------------------------------------------------------------- |
-| `extensions`           | see below | Optional Markdown syntax.                                               |
-| `gfm`                  | `true`    | Enables the GFM bundle; footnotes and task lists can override it.       |
-| `hardBreaks`           | `false`   | Converts newlines inside text nodes to `<br>` elements.                 |
-| `jsxImportSource`      | `'react'` | JSX runtime package used by compiled modules.                           |
-| `math`                 | disabled  | Build-time math parsing and rendering. Use `{}` to enable.              |
-| `providerImportSource` | `''`      | Optional MDX component-provider import; empty means no provider import. |
-| `ruby`                 | disabled  | Use `{}` to enable inline ruby or `{ lang: 'ja' }` to set its language. |
+| Key                    | Default   | Purpose                                               |
+| ---------------------- | --------- | ----------------------------------------------------- |
+| `gfm`                  | `true`    | Default toggle inherited by GFM sub-constructs        |
+| `hardBreaks`           | `false`   | Convert single newlines inside text nodes to `<br>`   |
+| `jsxImportSource`      | `'react'` | JSX runtime imported by compiled modules              |
+| `providerImportSource` | `''`      | Optional MDX provider import path (empty omits it)    |
+| `math`                 | `false`   | Build-time RaTeX math SVG (`{}` or `IMathConfig`)     |
+| `extensions`           | see below | 23 independently configurable Markdown syntax options |
 
-Authored ESM and MDX JSX remain part of the compiled module. `providerImportSource` controls MDX
-component-provider wiring; it is not a switch for preserving or stripping JSX.
+## MDX extensions
 
-### Markdown extensions
+All 23 keys under `mdx.extensions` are optional. Boolean extensions take `true` or `false`; configurable extensions accept `boolean` or an options object (passing an object enables the extension).
 
-With `mdx.ruby` enabled, write `｜華燭《かしょく》` to display the reading above 華燭.
-Use a full-width vertical bar and keep the base and reading on the same line. The syntax also
-works in table cells and footnotes. Use inline code to show the notation literally.
+See [Markdown extensions](/markdown-extensions/) for Markdown syntax examples, emitted HTML, component overrides, and CSS styling hooks.
 
-Each supported extension is independently optional:
+### GFM toggles
 
-| Key               | Default      | Behavior                                                    |
-| ----------------- | ------------ | ----------------------------------------------------------- |
-| `definitionLists` | `false`      | `Term` followed by `: Definition`, emitted as `<dl>/<div>`. |
-| `footnotes`       | inherits GFM | `Reference[^id]` and `[^id]: Definition`.                   |
-| `headingIds`      | `false`      | Derives IDs from static heading text.                       |
-| `taskLists`       | inherits GFM | `- [ ] Todo` and `- [x] Done`.                              |
+Each GFM construct inherits `mdx.gfm` (`true` by default) unless overridden:
 
-`footnotes` and `taskLists` use their explicit value when present; otherwise they follow `gfm`.
-This allows either feature to be enabled while the rest of GFM is off, or disabled while tables,
-autolinks, and other GFM syntax remain on.
+| Option                     | Default       | Purpose                                            |
+| -------------------------- | ------------- | -------------------------------------------------- |
+| `autolinkLiterals`         | `mdx.gfm`     | Link bare URLs and email addresses                 |
+| `footnotes`                | `mdx.gfm`     | `[^id]` footnotes with per-document namespaced IDs |
+| `strikethrough`            | `mdx.gfm`     | `~~deleted~~` strikethrough (`<del>`)              |
+| `singleTildeStrikethrough` | `!subscripts` | Allow single `~text~` as `<del>`                   |
+| `tables`                   | `mdx.gfm`     | GFM pipe tables (`<table>`)                        |
+| `taskLists`                | `mdx.gfm`     | `- [ ]` and `- [x]` checkbox lists                 |
 
-With `definitionLists` enabled, a term line followed by `: Definition` compiles into `<dl>` with
-each term-definition group wrapped in `<div>` (`<dl><div><dt>...</dt><dd>...</dd></div></dl>`).
-Tight pairs inside one paragraph stay in the same `<dl>`, blank lines between pairs start a new
-`<dl>`, and indented continuation lines stay inside the preceding `<dd>`.
+<Callout title="Subscripts and single-tilde strikethrough" variant="note">
+  Enabling `subscripts: true` automatically sets `singleTildeStrikethrough` to `false` so `H~2~O`
+  does not collide with `<del>`. Setting both to `true` throws `AMAMO_CONFIG_INVALID`.
+</Callout>
 
-Generated footnote anchors are namespaced by document, so rendering multiple compiled documents on
-one page does not duplicate their IDs. Automatic heading IDs lowercase text, preserve Unicode
-letters and numbers, replace other runs with hyphens, and append `-2`, `-3`, and so on for
-duplicates. Use an authored MDX heading such as `<h2 id="custom-id">Heading</h2>` when the ID must be
-fixed manually.
+### Inline extensions
 
-No shorthand is added for marks, subscripts, or superscripts. Standard MDX elements such as
-`<mark>`, `<sub>`, and `<sup>` remain available without configuration.
+All inline extensions default to `false`:
+
+| Option          | Default | Purpose                                                      |
+| --------------- | ------- | ------------------------------------------------------------ |
+| `mark`          | `false` | `==highlight==` → `<mark>`                                   |
+| `inserted`      | `false` | `++added++` → `<ins>`                                        |
+| `superscripts`  | `false` | `x^2^` → `<sup>`                                             |
+| `subscripts`    | `false` | `H~2~O` → `<sub>`                                            |
+| `spoiler`       | `false` | `\|\|hidden\|\|` focusable redacted span                     |
+| `emphasisDots`  | `false` | `《《重点》》` CJK emphasis dots                             |
+| `ruby`          | `false` | `｜漢字《かんじ》` ruby annotations ([options](#ruby))       |
+| `abbreviations` | `false` | `*[TERM]: Expansion` → `<abbr>` ([options](#abbreviations))  |
+| `smartypants`   | `false` | Curly quotes, dashes, and ellipses ([options](#smartypants)) |
+
+### Block extensions
+
+All block extensions default to `false`:
+
+| Option            | Default | Purpose                                                         |
+| ----------------- | ------- | --------------------------------------------------------------- |
+| `alerts`          | `false` | Uppercase `> [!NOTE]` & foldable callouts ([options](#alerts))  |
+| `containers`      | `false` | Fenced `:::name` & `:::details` blocks ([options](#containers)) |
+| `definitionLists` | `false` | `Term` + `: Definition` description lists (`<dl>`)              |
+| `figures`         | `false` | Wrap standalone images in `<figure>` ([options](#figures))      |
+
+### Links & headings
+
+| Option             | Default | Purpose                                                                    |
+| ------------------ | ------- | -------------------------------------------------------------------------- |
+| `headingIds`       | `false` | Heading slugs, `[#custom-id]`, and `toc` (auto-on with `autolinkHeadings`) |
+| `autolinkHeadings` | `false` | Inject `#id` anchors into headings ([options](#autolinkheadings))          |
+| `externalLinks`    | `false` | Add `target` and `rel` to external links ([options](#externallinks))       |
+| `wikiLinks`        | `false` | `[[slug\|alias#heading]]` links ([options](#wikilinks))                    |
+
+### Configurable extension options
+
+Each configurable extension accepts either `true` (using the defaults below) or a partial options object. Invalid values or limits throw `AMAMO_CONFIG_INVALID`.
+
+#### `abbreviations`
+
+```ts
+abbreviations: {
+  definitions: {
+    HTML: 'HyperText Markup Language',
+  },
+}
+```
+
+- Terms: non-empty, single-line, no `]`, max 128 bytes.
+- Expansions: non-empty after `trim()`, single-line, max 1 KiB each; max 64 KiB total across `definitions`.
+- Per-document `*[TERM]: ...` declarations override configured `definitions`.
+
+#### `alerts`
+
+```ts
+alerts: {
+  types: ['note', 'tip', 'important', 'warning', 'caution'],
+  foldable: true,
+}
+```
+
+- `types`: non-empty, max 32 entries matching `/^[a-z][a-z0-9-]*$/i` (normalized to lowercase).
+- Document markers are strictly uppercase (`[!NOTE]`) regardless of config casing.
+
+#### `autolinkHeadings`
+
+```ts
+autolinkHeadings: {
+  behavior: 'append', // 'append' | 'prepend' | 'wrap'
+  label: '#',
+}
+```
+
+- `label` cannot be empty when `behavior` is `'append'` or `'prepend'`.
+- Automatically enables `headingIds` when omitted; throws `AMAMO_CONFIG_INVALID` if `headingIds: false` is set explicitly.
+
+#### `containers`
+
+```ts
+containers: {
+  names: ['note', 'warning', 'details'], // omit to allow any valid name
+}
+```
+
+- When omitted, any container name matching `/^[a-z][a-z0-9_-]*$/i` is accepted.
+- When provided, `names` must be non-empty, max 64 entries, matching the same pattern.
+
+#### `externalLinks`
+
+```ts
+externalLinks: {
+  protocols: ['http', 'https'],
+  rel: ['noopener', 'noreferrer'],
+  target: '_blank', // '' omits the target attribute
+}
+```
+
+- `protocols`: non-empty, max 32 entries matching `/^[a-z][a-z0-9+.-]*$/i`.
+- `rel`: non-empty tokens without whitespace (deduplicated case-insensitively).
+- `target`: single-line string (no `\r` or `\n`).
+
+#### `figures`
+
+```ts
+figures: {
+  caption: 'title-or-alt', // 'title-or-alt' | 'title' | 'alt'
+}
+```
+
+#### `ruby`
+
+```ts
+ruby: {
+  lang: 'ja', // optional BCP 47 language tag; omitted by default
+}
+```
+
+- `lang`: when specified, must be non-empty and contain no whitespace.
+
+#### `smartypants`
+
+```ts
+smartypants: {
+  quotes: true,
+  dashes: 'oldschool', // boolean | 'oldschool' | 'inverted'
+  ellipses: true,
+}
+```
+
+- `'oldschool'` (or `true`): `--` → `–` (en-dash), `---` → `—` (em-dash).
+- `'inverted'`: `--` → `—`, `---` → `–`. Set `false` to disable dash conversion.
+
+#### `wikiLinks`
+
+```ts
+wikiLinks: {
+  basePath: '/',
+  slugify: 'github', // 'github' | 'preserve'
+  suffix: '',
+}
+```
+
+- `basePath`: rejects line breaks and dangerous URL schemes (`javascript:`, `data:`, `vbscript:`).
+- `suffix`: rejects line breaks, `#`, and `?`.
 
 ## Math
 
@@ -165,36 +284,25 @@ mdx: {
       '\\RR': '\\mathbb{R}',
     },
   },
-},
+}
 ```
 
-Math syntax is opt-in. Set `mdx.math: {}` to render inline `$x$` and display `$$` expressions, or
-`mdx.math: false` to keep dollar signs as ordinary text. `singleDollar: false` disables the `$x$`
-inline form, which is useful for prose containing currency. With the default enabled, write a
-literal currency sign as `\$`.
+Math is opt-in: pass `mdx.math: {}` to enable, or `false` / omit to keep `$` literal. Set `singleDollar: false` to disable inline `$x$` while keeping display `$$` blocks.
 
-`macros` maps one TeX control sequence to a fixed expansion. Each expansion is limited to 1 KiB,
-and names plus expansions are limited to 16 KiB in total. Parameter placeholders and dynamic
-definition commands such as `\\def` and `\\newcommand` are rejected. The map is copied and applied
-independently to each expression, so definitions cannot leak between documents.
+RaTeX parses, lays out, and renders self-contained `<svg>` nodes directly in Rust—no runtime script, CSS, webfont, or `dangerouslySetInnerHTML`.
 
-RaTeX parses, lays out, and renders each expression inside the Rust compiler. The generated module
-contains self-contained SVG output with no browser math runtime, stylesheet, webfont, raw HTML, or
-`dangerouslySetInnerHTML`. Invalid TeX reports `AMAMO_MATH_PARSE`; unsafe, external, or non-embedded
-SVG output reports `AMAMO_MATH_RENDER`. A glyph that cannot be embedded fails the build instead of
-falling back to an external font. Non-KaTeX Unicode glyphs can use an installed system font, so
-their exact outlines may differ between build machines. Only publish those glyphs when the build
-machine's fallback-font license permits embedding and redistribution.
+**Macro rules (`mdx.math.macros`)**:
 
-Each expression is limited to 64 KiB of TeX, 100,000 expanded tokens, an 8 MiB or 100,000-node
-parsed AST, 100,000 expanded array cells in total, 10,000 display items, 10,000 em in either
-dimension, a 16 MiB SVG, and 100,000 SVG nodes. Parse and structural limit failures report
-`AMAMO_MATH_PARSE`; layout or SVG limit failures report `AMAMO_MATH_RENDER`.
+- Keys must be a single TeX control sequence (`^\\(?:[A-Za-z@]+|[^\s])$`).
+- Expansions are static (no `#1`–`#9` parameters, no `\def`/`\newcommand`, no cycles), isolated per expression.
+- Limits: max 1 KiB per expansion, max 16 KiB total.
 
-Inline SVG uses RaTeX's depth for baseline alignment and inherits `currentColor`; explicit TeX
-colors remain explicit. The wrapper exposes `role="math"` and the source expression as an accessible
-label. RaTeX does not currently emit MathML, so formula text is not selectable and assistive
-technology receives the TeX label rather than a MathML tree.
+**Per-formula resource limits**:
+
+- Parse (`AMAMO_MATH_PARSE`): 64 KiB source, 100,000 expanded tokens, 8 MiB / 100,000 AST nodes, 100,000 array cells.
+- Render (`AMAMO_MATH_RENDER`): 10,000 display items, 10,000 em width/height, 16 MiB SVG, 100,000 SVG nodes.
+
+Glyphs outside the bundled KaTeX fonts may embed fallback outlines from system fonts on the build machine—verify fallback font redistribution rights before publishing such formulas.
 
 ## Highlighting
 
@@ -209,20 +317,21 @@ highlight: {
 }
 ```
 
-| Key                 | Default            | Behavior                                                 |
-| ------------------- | ------------------ | -------------------------------------------------------- |
-| `provider`          | `'shiki'`          | Required literal; no other provider is shipped.          |
-| `engine`            | `'oniguruma'`      | Shiki `oniguruma` or `javascript` engine.                |
-| `languages`         | `'auto'`           | Load on demand, or preload the listed bundled languages. |
-| `themes`            | Vitesse light/dark | Bundled Shiki theme names.                               |
-| `unknownLanguage`   | `'error'`          | Reject an unknown language or render it as `'plain'`.    |
-| `colorReplacements` | `{}`               | Shiki color-to-color replacement map.                    |
+| Key                 | Default              | Purpose                                              |
+| ------------------- | -------------------- | ---------------------------------------------------- |
+| `provider`          | `'shiki'`            | Built-in highlighter provider (`'shiki'` only)       |
+| `engine`            | `'oniguruma'`        | Shiki regex engine (`'oniguruma'` or `'javascript'`) |
+| `languages`         | `'auto'`             | Lazy-load on demand or preload a language list       |
+| `themes`            | Vitesse light / dark | Bundled Shiki theme pair for `--shiki-dark*` vars    |
+| `unknownLanguage`   | `'error'`            | Throw `AMAMO_SHIKI_UNKNOWN_LANGUAGE` or `'plain'`    |
+| `colorReplacements` | `{}`                 | Hex color replacement map                            |
 
-An explicit language list preloads those grammars; it does not prevent later lazy loading. Shiki
-memoizes language loading in memory. Highlighted output is stored inside the document cache record;
-there is no separate highlighter cache on disk.
+Set `highlight: false` to disable syntax highlighting. When enabled, `@amamo/mdx` attaches `language-<lang>` and `data-meta` on `<pre>` plus built-in `@shikijs/transformers`:
 
-Set `highlight: false` to skip code-block highlighting.
+- Meta syntax: `{1,3-4}` (`line-highlighted`) and `/target/` (`word-highlighted`).
+- Comment notations: `// [!code highlight]`, `// [!code ++]` / `// [!code --]` (`line-diff-add` / `line-diff-remove`), `// [!code focus]` (`line-focused`), `// [!code error|warning|info]`, and `// [!code word:...]`.
+
+Highlighted HAST is stored inside the document cache record; there is no separate highlighter cache on disk.
 
 ## Media
 
@@ -241,20 +350,14 @@ media: {
 }
 ```
 
-The table above is the default attribute map. Supplying `attributes` replaces the whole map; include
-every tag you still want rewritten.
+Passing `attributes` replaces the entire default map—include any default tags you want preserved. Set `media: false` to disable media rewriting altogether.
 
-Relative URLs produced by Markdown elements are resolved from the source file and become static
-imports. Absolute paths, fragments, protocol-relative URLs, data URLs, and URLs with a scheme pass
-through. Authored MDX JSX such as `<img src="./manual.png" />` is not rewritten.
+Relative URLs on Markdown-generated elements (including `<figure>` images) resolve from the MDX file, verify containment within `root` (`AMAMO_MEDIA_OUTSIDE_ROOT`), and become static ES imports (`_amamoMedia0`, ...). Absolute paths, `#`, `//`, `data:`, external schemes, and authored JSX (e.g. `<img src="./manual.png" />`) pass through untouched.
 
-| `missing` | Result                                                                       |
-| --------- | ---------------------------------------------------------------------------- |
-| `'error'` | Reject the fresh compilation.                                                |
-| `'warn'`  | Keep the original URL and add `AMAMO_MEDIA_MISSING` to `record.diagnostics`. |
+**Missing file policy (`media.missing`)**:
 
-Warnings are not logged automatically by the direct compiler or Vite adapter. Set `media: false` to
-disable rewriting.
+- `'error'` (default): fail compilation with `AMAMO_MEDIA_MISSING`.
+- `'warn'`: keep the original URL, record `missingDependencies`, and attach an `AMAMO_MEDIA_MISSING` warning.
 
 ## Derived fields
 
@@ -265,12 +368,10 @@ derived: {
 }
 ```
 
-`readingTime` excludes code and counts each contiguous ASCII word or CJK/Japanese/Korean character
-as one unit. Minutes are `ceil(units / 300)`, with a minimum of one minute.
+- `readingTime`: excludes `Code`, `InlineCode`, and stripped abbreviation definitions; counts each ASCII word and each CJK / Kana / Hangul character as 1 unit (`minutes = Math.max(1, Math.ceil(words / 300))`).
+- `lastModified`: reads the latest Git commit ISO timestamp (`%cI`), falling back to filesystem `mtime` when untracked or outside Git.
 
-`lastModified` uses the latest Git commit timestamp for the file when available, then falls back to
-the filesystem modification time. Enabled values appear under `record.derived` and as named exports
-from the compiled module.
+Enabled fields appear on `record.derived`, in `collections.mjs`, and as named module exports.
 
 ## Manifests
 
@@ -284,6 +385,7 @@ manifests: {
       key: 'key',
       title: 'title',
       publishedAt: { from: 'publishedAt', default: null },
+      cover: { from: 'cover', transform: 'mediaUrl' },
     },
   },
   server: {
@@ -291,42 +393,31 @@ manifests: {
     key: 'key',
     fields: {
       key: 'key',
-      tokenPresent: { from: 'accessToken', transform: 'exists' },
-      tokenFingerprint: { from: 'accessToken', transform: 'sha256' },
+      hasToken: { from: 'accessToken', transform: 'exists' },
+      tokenHash: { from: 'accessToken', transform: 'sha256' },
     },
   },
 }
 ```
 
-| Key           | Default         | Behavior                                                                                    |
-| ------------- | --------------- | ------------------------------------------------------------------------------------------- |
-| `output`      | required        | JSON path resolved from `root`, independently of `generatedDirectory`.                      |
-| `collections` | all collections | Collection names included in this manifest.                                                 |
-| `fields`      | required        | Output field to source projection map.                                                      |
-| `sort`        | `[]`            | Ordered projected-field sort keys; direction defaults to `asc`.                             |
-| `key`         | none            | When absent, output an array; when present, output an object keyed by this projected field. |
+| Key           | Default         | Purpose                                               |
+| ------------- | --------------- | ----------------------------------------------------- |
+| `output`      | required        | JSON path resolved from `root`                        |
+| `collections` | all collections | Collection names included in this manifest            |
+| `fields`      | required        | Map of output keys to paths or projection objects     |
+| `sort`        | `[]`            | Ordered sort keys (`direction`: `'asc'` or `'desc'`)  |
+| `key`         | none            | Omit for a JSON array; set a field name for an object |
 
-If `key` is configured, that name must exist in the projected record and resolve to a unique string,
-number, or boolean. Missing, null, object, array, and duplicate values fail the build. Missing or null
-sort values remain last in both directions; the document key breaks remaining ties.
+When `key` is set, the projected field must resolve to a unique `string`, `number`, or `boolean` (`AMAMO_MANIFEST_DUPLICATE_KEY` otherwise). Missing or `null` sort values always sort last, with document `key` breaking ties.
 
-Projection paths can read top-level frontmatter or these reserved values:
+Projection `from` paths read top-level frontmatter fields directly or reserved paths: `collection`, `file`, `key`, `locale`, `slug`, `frontmatter.<path>`, and `derived.<path>`.
 
-- `collection`, `file`, `key`, `locale`, and `slug`
-- `frontmatter.<path>`
-- `derived.<path>`
-
-A field value can be a path string or `{ from, transform?, default? }`.
-
-| Transform    | Result                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| none         | Copy the source value, or `default`, or `null`.                                             |
-| `'exists'`   | Boolean indicating that the source exists and is not null.                                  |
-| `'sha256'`   | Lowercase SHA-256 hex of a string or serialized JSON value; missing uses `default` or null. |
-| `'mediaUrl'` | Pass through absolute/external URLs or map a relative string to a root-relative URL.        |
-
-`mediaUrl` performs a path projection; it does not check that the file exists or create a static
-import.
+| `transform`  | Output                                                           |
+| ------------ | ---------------------------------------------------------------- |
+| none         | Source value, or `default`, or `null`                            |
+| `'exists'`   | Boolean indicating source exists and is not `null`               |
+| `'sha256'`   | Lowercase SHA-256 hex of string or JSON value                    |
+| `'mediaUrl'` | Keep absolute/external URLs; map relative paths to `root` `/...` |
 
 ## Cache
 
@@ -336,20 +427,15 @@ cache: {
 }
 ```
 
-Cache keys are BLAKE3 digests over the cache format, native crate version, OS, architecture, target
-mode, normalized config plus runtime package versions, source path and bytes, and enabled
-`lastModified` value. Adding a previously missing media file or removing a referenced file invalidates the cached
-module on the next compilation.
+Cache keys are BLAKE3 digests over cache format version, native crate version, OS, architecture, target mode, normalized config, runtime package versions (`@amamo/mdx`, `shiki`), file path, source bytes, and enabled `lastModified`. Adding or removing referenced media invalidates cached entries automatically.
 
-The compiler stores small cache records as plain JSON. For records from 4 KiB through 64 MiB it
-tries Zstd compression and keeps the smaller result. Larger records stay uncompressed to bound
-the memory allocated when decompressing a cache entry.
+- Under 4 KiB: stored as plain JSON.
+- 4 KiB to 64 MiB: Zstd-compressed when smaller than plain JSON.
+- Over 64 MiB: stored uncompressed to bound decompression allocation.
+- Corrupt records are deleted and recompiled with `AMAMO_CACHE_CORRUPT`.
+- Full `build()` prunes unreferenced cache files.
 
-Corrupt records are removed and recompiled with an `AMAMO_CACHE_CORRUPT` warning. A successful full
-build prunes records no longer referenced by the discovered content set.
-
-Set `cache: false` to disable persistent records. The direct API and Vite can still compile, but the
-Next loader cannot operate without cache files.
+Set `cache: false` to disable disk caching (supported in Vite and the direct API, **not** in Next).
 
 ## Generated output
 
@@ -357,14 +443,10 @@ Next loader cannot operate without cache files.
 generatedDirectory: '.amamo-mdx'
 ```
 
-The compiler always writes exactly three shared outputs here:
+The compiler writes three shared files into `generatedDirectory`:
 
-- `collections.mjs`
-- `collections.d.mts`
-- `index.json`
+- `collections.mjs` — sorted collection arrays (`{ derived, frontmatter, key, locale, slug, load }`).
+- `collections.d.mts` — TypeScript declarations importing `IStructuredData` and `ITocItem`.
+- `index.json` — version 2 index consumed by the Next loader.
 
-Cache and manifest locations are independent. Relative collection, cache, generated, and manifest
-paths resolve from `root`, which defaults to `process.cwd()`; Markdown media paths resolve from the
-containing source document. Existing roots and collection directories are canonicalized during
-normalization. Set `root` explicitly whenever the config may be loaded from another working
-directory.
+Existing `root` and `collections.*.directory` paths are canonicalized via `realpathSync.native` during `normalizeConfig`. Always set `root` explicitly (e.g. `import.meta.dirname`) when configs may be loaded from another working directory.

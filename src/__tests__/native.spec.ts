@@ -267,11 +267,11 @@ test('can disable single-dollar inline math without disabling display math', () 
   assert.doesNotMatch(module, /amamo-math-inline/)
 })
 
-async function renderRubyPost(body: string, ruby?: false | { lang?: string }) {
+async function renderRubyPost(body: string, ruby?: boolean | { lang?: string }) {
   const options = normalizeConfig({
     ...sourceConfig,
     highlight: false,
-    mdx: ruby === undefined ? {} : { ruby },
+    mdx: ruby === undefined ? {} : { extensions: { ruby } },
   })
   const input = {
     collection: 'posts',
@@ -312,6 +312,7 @@ test('renders inline ruby like authored markup while preserving code, MDX and li
   assert.match(html, /<ruby lang="ja">相好<rt>そうごう<\/rt><\/ruby>/u)
   assert.match(html, /<td><strong><ruby/u)
   assert.match(html, /<mark[^>]+data-footnote-ref/u)
+  assert.match(await renderRubyPost('｜字《じ》', true), /<ruby>字<rt>じ<\/rt><\/ruby>/u)
   assert.match(await renderRubyPost('｜字《じ》', {}), /<ruby>字<rt>じ<\/rt><\/ruby>/u)
   assert.match(await renderRubyPost('｜字《じ》'), /｜字《じ》/u)
 
@@ -381,9 +382,8 @@ test('renders definition lists only when enabled, preserving stanzas, inline syn
   const rendered = await Promise.all(
     [false, true].map((hardBreaks) =>
       renderMdxPost(lyrics, {
-        extensions: { definitionLists: true, footnotes: true },
+        extensions: { definitionLists: true, footnotes: true, ruby: { lang: 'ja' } },
         hardBreaks,
-        ruby: { lang: 'ja' },
       }),
     ),
   )
@@ -669,5 +669,578 @@ test('persists complete records and recovers a corrupt cache entry', async () =>
     assert.equal(pruneNativeCache(cachedConfig.cache.directory, []), 1)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('supports fine-grained GFM construct toggles including single-tilde strikethrough', async () => {
+  const body = [
+    'Visit https://example.com today.',
+    '',
+    'Range 10~20 and ~~removed~~.',
+    '',
+    '| a | b |',
+    '| - | - |',
+    '| 1 | 2 |',
+  ].join('\n')
+
+  const strictTildeHtml = await renderMdxPost(body, {
+    extensions: {
+      autolinkLiterals: false,
+      singleTildeStrikethrough: false,
+      tables: false,
+    },
+  })
+  assert.doesNotMatch(strictTildeHtml, /<a href="https:\/\/example\.com">/)
+  assert.match(strictTildeHtml, /Range 10~20 and <del>removed<\/del>\./)
+  assert.doesNotMatch(strictTildeHtml, /<table>/)
+
+  const onlyTablesHtml = await renderMdxPost(body, {
+    gfm: false,
+    extensions: { tables: true },
+  })
+  assert.match(onlyTablesHtml, /<table>/)
+  assert.doesNotMatch(onlyTablesHtml, /<del>/)
+  assert.doesNotMatch(onlyTablesHtml, /<a href=/)
+})
+
+test('renders inline semantic extensions with escaping, nesting, and non-false-positive guards', async () => {
+  const body = [
+    'Mark ==important **bold** and `code`== and \\==escaped== and &#61;=entity== and ===triple===.',
+    '',
+    'Insert ++added **item**++ and 中文++新增++文本, but keep C++11 and C++20 and C++ and G++ and i++ + j++.',
+    '',
+    'Math-free H~2~O, x^2^, 2^x~i~^, x^a\\ b^, and ~~del~~; keep 2^3 and 2^4, ~10 to ~20, \\~lit~, \\^lit^.',
+    '',
+    'Spoiler ||hidden **secret**|| and ||==nested mark==||; keep A || B || C and \\||lit||.',
+    '',
+    'CJK ｜漢字《かんじ》的《《強調》》与《《**重点**》》；保留《红楼梦》和《《红楼梦》与《西游记》》。',
+    '',
+    'Autolink https://example.com/~a~b/==c==/++d++ and `==code== ++code++ ||code|| H~2~O x^2^ 《《code》》`.',
+  ].join('\n')
+
+  const rendered = await Promise.all(
+    [false, true].map((hardBreaks) =>
+      renderMdxPost(body, {
+        extensions: {
+          emphasisDots: true,
+          inserted: true,
+          mark: true,
+          ruby: { lang: 'ja' },
+          spoiler: true,
+          subscripts: true,
+          superscripts: true,
+        },
+        hardBreaks,
+      }),
+    ),
+  )
+
+  for (const html of rendered) {
+    assert.match(
+      html,
+      /<mark>important <strong>bold<\/strong> and <code>code<\/code><\/mark> and ==escaped== and ==entity== and ===triple===/,
+    )
+    assert.match(
+      html,
+      /<ins>added <strong>item<\/strong><\/ins> and 中文<ins>新增<\/ins>文本, but keep C\+\+11 and C\+\+20 and C\+\+ and G\+\+ and i\+\+ \+ j\+\+\./,
+    )
+    assert.match(
+      html,
+      /H<sub>2<\/sub>O, x<sup>2<\/sup>, 2<sup>x<sub>i<\/sub><\/sup>, x<sup>a b<\/sup>, and <del>del<\/del>; keep 2\^3 and 2\^4, ~10 to ~20, ~lit~, \^lit\^\./,
+    )
+    assert.match(
+      html,
+      /<span class="amamo-spoiler" data-spoiler="" tabindex="0">hidden <strong>secret<\/strong><\/span> and <span class="amamo-spoiler" data-spoiler="" tabindex="0"><mark>nested mark<\/mark><\/span>; keep A \|\| B \|\| C and \|\|lit\|\|\./,
+    )
+    assert.match(
+      html,
+      /<ruby lang="ja">漢字<rt>かんじ<\/rt><\/ruby>的<span class="amamo-emphasis-dots" data-emphasis-dots="">強調<\/span>与<span class="amamo-emphasis-dots" data-emphasis-dots=""><strong>重点<\/strong><\/span>；保留《红楼梦》和《《红楼梦》与《西游记》》。/u,
+    )
+    assert.match(html, /href="https:\/\/example\.com\/~a~b\/==c==\/\+\+d\+\+"/)
+    assert.match(html, /<code>==code== \+\+code\+\+ \|\|code\|\| H~2~O x\^2\^ 《《code》》<\/code>/)
+  }
+
+  // Component overrides work via _components.
+  const overridden = await renderMdxPost(
+    '==hi== ++ins++ H~2~O x^2^',
+    { extensions: { inserted: true, mark: true, subscripts: true, superscripts: true } },
+    { ins: 'u', mark: 'em', sub: 'small', sup: 'strong' },
+  )
+  assert.equal(overridden, '<p><em>hi</em> <u>ins</u> H<small>2</small>O x<strong>2</strong></p>')
+})
+
+test('expands abbreviations from config and document definitions without leaking into metadata', async () => {
+  const source = [
+    '---',
+    'title: Abbr',
+    '---',
+    '*[HTML]: HyperText Markup Language',
+    '*[HTML5]: HTML Version 5',
+    '*[缩写]: 完整含义',
+    '',
+    'HTML and HTML5 and CSS, not XHTML, plus 中文缩写测试 and `HTML`.',
+  ].join('\n')
+
+  const abbrConfig = normalizeConfig({
+    ...sourceConfig,
+    derived: { readingTime: true },
+    highlight: false,
+    mdx: {
+      extensions: {
+        abbreviations: {
+          definitions: {
+            CSS: 'Cascading Style Sheets',
+            HTML: 'Overridden By Document',
+          },
+        },
+      },
+    },
+  })
+  const record = prepareNativeBatch(abbrConfig, [
+    {
+      collection: 'posts',
+      file: '/project/content/posts/abbr.mdx',
+      key: 'abbr',
+      source,
+    },
+  ]).finish([])[0]
+  assert.ok(record)
+
+  // Definition lines were stripped before reading time & structuredData.
+  assert.doesNotMatch(record.module, /\*\[HTML\]/)
+  const structuredLine = record.module
+    .split('\n')
+    .find((line) => line.startsWith('export const structuredData = '))
+  assert.ok(structuredLine)
+  assert.doesNotMatch(structuredLine, /HyperText Markup Language/)
+  assert.equal((record.derived.readingTime as { words: number }).words, 15)
+
+  const html = await renderMdxPost(source.split('---\n').slice(2).join('---\n'), {
+    extensions: {
+      abbreviations: {
+        definitions: {
+          CSS: 'Cascading Style Sheets',
+          HTML: 'Overridden By Document',
+        },
+      },
+    },
+  })
+  assert.equal(
+    html,
+    '<p><abbr title="HyperText Markup Language">HTML</abbr> and <abbr title="HTML Version 5">HTML5</abbr> and <abbr title="Cascading Style Sheets">CSS</abbr>, not XHTML, plus 中文<abbr title="完整含义">缩写</abbr>测试 and <code>HTML</code>.</p>',
+  )
+})
+
+test('applies smartypants quotes, dashes, and ellipses while respecting escapes and code', async () => {
+  const body = [
+    '"Hello," she said -- in the \'90s --- don\'t stop... "*nested*"!',
+    '',
+    'Escaped \\"quote\\" and \\--dash and \\...dots and `"code" -- ...`.',
+  ].join('\n')
+
+  const html = await renderMdxPost(body, {
+    extensions: { smartypants: true },
+  })
+  assert.match(html, /<p>“Hello,” she said – in the ’90s — don’t stop… “<em>nested<\/em>”!<\/p>/u)
+  assert.match(
+    html,
+    /<p>Escaped &quot;quote&quot; and --dash and \.\.\.dots and <code>&quot;code&quot; -- \.\.\.<\/code>\.<\/p>/,
+  )
+
+  const inverted = await renderMdxPost('a -- b --- c ... "d"', {
+    extensions: { smartypants: { dashes: 'inverted', ellipses: false, quotes: false } },
+  })
+  assert.equal(inverted, '<p>a — b – c ... &quot;d&quot;</p>')
+})
+
+test('renders case-sensitive GitHub alerts and foldable callouts without inline styles', async () => {
+  const body = [
+    '> [!NOTE]',
+    '> Standard note.',
+    '',
+    '> [!TIP] Custom **Title**',
+    '> Helpful advice.',
+    '',
+    '> [!WARNING]- Collapsed warning',
+    '> Hidden body.',
+    '',
+    '> [!CAUTION]+ Open caution',
+    '>',
+    '> Visible body.',
+    '',
+    '> [!note]',
+    '> Lowercase must remain blockquote.',
+    '',
+    '> [!Note]',
+    '> Mixed case must remain blockquote.',
+    '',
+    '> \\[!NOTE]',
+    '> Escaped must remain blockquote.',
+  ].join('\n')
+
+  const rendered = await Promise.all(
+    [false, true].map((hardBreaks) =>
+      renderMdxPost(body, {
+        extensions: { alerts: true },
+        hardBreaks,
+      }),
+    ),
+  )
+
+  for (const html of rendered) {
+    assert.match(
+      html,
+      /<div class="amamo-alert amamo-alert-note" data-alert="note"><p class="amamo-alert-title" data-alert-title="">Note<\/p><p>Standard note\.<\/p><\/div>/,
+    )
+    assert.match(
+      html,
+      /<div class="amamo-alert amamo-alert-tip" data-alert="tip"><p class="amamo-alert-title" data-alert-title="">Custom <strong>Title<\/strong><\/p><p>Helpful advice\.<\/p><\/div>/,
+    )
+    assert.match(
+      html,
+      /<details class="amamo-alert amamo-alert-warning" data-alert="warning"><summary class="amamo-alert-title" data-alert-title="">Collapsed warning<\/summary><p>Hidden body\.<\/p><\/details>/,
+    )
+    assert.match(
+      html,
+      /<details class="amamo-alert amamo-alert-caution" data-alert="caution" open=""><summary class="amamo-alert-title" data-alert-title="">Open caution<\/summary><p>Visible body\.<\/p><\/details>/,
+    )
+    assert.match(html, /<blockquote>[\s\S]*\[!note\][\s\S]*Lowercase must remain blockquote\./)
+    assert.match(html, /<blockquote>[\s\S]*\[!Note\][\s\S]*Mixed case must remain blockquote\./)
+    assert.match(html, /<blockquote>[\s\S]*\[!NOTE\][\s\S]*Escaped must remain blockquote\./)
+    assert.doesNotMatch(html, /style=/)
+  }
+})
+
+test('renders fenced containers including details, nesting, definition lists, and unclosed fallback', async () => {
+  const body = [
+    ':::note Tight **Header**',
+    'Term',
+    ': Definition inside container',
+    ':::',
+    '',
+    '::::info Outer',
+    'Outer paragraph.',
+    '',
+    ':::details Click to expand',
+    'Inner hidden text.',
+    '',
+    '```text',
+    ':::',
+    '```',
+    ':::',
+    '::::',
+    '',
+    ':::details',
+    'Default summary.',
+    ':::',
+    '',
+    '\\:::note',
+    'Escaped fence.',
+    ':::',
+    '',
+    ':::warning',
+    'Unclosed stays paragraph.',
+  ].join('\n')
+
+  const html = await renderMdxPost(body, {
+    extensions: { containers: true, definitionLists: true },
+    hardBreaks: true,
+  })
+
+  assert.match(
+    html,
+    /<div class="amamo-container amamo-container-note" data-container="note"><p class="amamo-container-title" data-container-title="">Tight <strong>Header<\/strong><\/p><dl><div><dt>Term<\/dt><dd>Definition inside container<\/dd><\/div><\/dl><\/div>/,
+  )
+  assert.match(
+    html,
+    /<div class="amamo-container amamo-container-info" data-container="info"><p class="amamo-container-title" data-container-title="">Outer<\/p><p>Outer paragraph\.<\/p><details class="amamo-container amamo-container-details" data-container="details"><summary class="amamo-container-title" data-container-title="">Click to expand<\/summary><p>Inner hidden text\.<\/p><pre><code class="language-text">:::\n<\/code><\/pre><\/details><\/div>/,
+  )
+  assert.match(
+    html,
+    /<details class="amamo-container amamo-container-details" data-container="details"><summary class="amamo-container-title" data-container-title="">Details<\/summary><p>Default summary\.<\/p><\/details>/,
+  )
+  assert.match(html, /<p>:::note<br\/>Escaped fence\.<br\/>:::<\/p>/)
+  assert.match(html, /<p>:::warning<br\/>Unclosed stays paragraph\.<\/p>/)
+})
+
+test('renders implicit figures and rewrites relative media inside figures', async () => {
+  const body = [
+    '![Alt text](https://example.com/a.png "Title caption")',
+    '',
+    '![Fallback alt](https://example.com/b.png)',
+    '',
+    '![](https://example.com/c.png)',
+    '',
+    '[![Linked alt](https://example.com/d.png "Linked caption")](https://example.com)',
+    '',
+    'Inline ![icon](https://example.com/e.png) stays inline.',
+    '',
+    '<img src="https://example.com/jsx.png" alt="Authored JSX" />',
+  ].join('\n')
+
+  const html = await renderMdxPost(body, {
+    extensions: { externalLinks: true, figures: true },
+  })
+  assert.match(
+    html,
+    /<figure><img src="https:\/\/example\.com\/a\.png" alt="Alt text" title="Title caption"\/><figcaption>Title caption<\/figcaption><\/figure>/,
+  )
+  assert.match(
+    html,
+    /<figure><img src="https:\/\/example\.com\/b\.png" alt="Fallback alt"\/><figcaption>Fallback alt<\/figcaption><\/figure>/,
+  )
+  assert.match(html, /<p><img src="https:\/\/example\.com\/c\.png" alt=""\/><\/p>/)
+  assert.match(
+    html,
+    /<figure><a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer"><img src="https:\/\/example\.com\/d\.png" alt="Linked alt" title="Linked caption"\/><\/a><figcaption>Linked caption<\/figcaption><\/figure>/,
+  )
+  assert.match(
+    html,
+    /<p>Inline <img src="https:\/\/example\.com\/e\.png" alt="icon"\/> stays inline\.<\/p>/,
+  )
+  assert.match(html, /<img src="https:\/\/example\.com\/jsx\.png" alt="Authored JSX"\/>/)
+  assert.doesNotMatch(html, /<figcaption>Authored JSX<\/figcaption>/)
+
+  // Verify relative image import rewriting works seamlessly inside <figure>.
+  const root = await mkdtemp(path.join(tmpdir(), 'amamo-mdx-figure-'))
+  try {
+    await writeFile(path.join(root, 'photo.png'), 'png')
+    const mediaFigureConfig = normalizeConfig({
+      cache: false,
+      highlight: false,
+      root,
+      collections: {
+        posts: {
+          directory: '.',
+          schema: z.object({ title: z.string() }),
+        },
+      },
+      mdx: { extensions: { figures: { caption: 'alt' } } },
+    })
+    const record = prepareNativeBatch(mediaFigureConfig, [
+      {
+        collection: 'posts',
+        file: path.join(mediaFigureConfig.root, 'post.mdx'),
+        key: 'post',
+        source: '---\ntitle: Fig\n---\n![Local Photo](./photo.png)\n',
+      },
+    ]).finish([])[0]
+    assert.ok(record)
+    assert.match(record.module, /import _amamoMedia0 from "\.\/photo\.png"/)
+    assert.match(record.module, /_components\.figure/)
+    assert.match(record.module, /_components\.figcaption/)
+    assert.match(record.module, /src: _amamoMedia0/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('injects autolink heading anchors without polluting toc and enhances external links', async () => {
+  const body = [
+    '## Hello World',
+    '',
+    '## See [Guide](/guide)',
+    '',
+    '## ![Only image](https://example.com/img.png)',
+    '',
+    '[External](https://example.com) and [Proto](//cdn.example.com) and [Local](/docs) and [Mail](mailto:a@b.c) and <a href="https://authored.example.com">JSX</a>.',
+  ].join('\n')
+
+  const appendHtml = await renderMdxPost(body, {
+    extensions: {
+      autolinkHeadings: { behavior: 'append', label: '§' },
+      externalLinks: true,
+    },
+  })
+  assert.match(
+    appendHtml,
+    /<h2 id="hello-world">Hello World<a href="#hello-world" class="amamo-heading-anchor" aria-hidden="true" tabindex="-1">§<\/a><\/h2>/,
+  )
+  assert.match(
+    appendHtml,
+    /<h2 id=""><img src="https:\/\/example\.com\/img\.png" alt="Only image"\/><\/h2>/,
+  )
+  assert.match(
+    appendHtml,
+    /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">External<\/a>/,
+  )
+  assert.match(
+    appendHtml,
+    /<a href="\/\/cdn\.example\.com" target="_blank" rel="noopener noreferrer">Proto<\/a>/,
+  )
+  assert.match(appendHtml, /<a href="\/docs">Local<\/a>/)
+  assert.match(appendHtml, /<a href="mailto:a@b\.c">Mail<\/a>/)
+  assert.match(appendHtml, /<a href="https:\/\/authored\.example\.com">JSX<\/a>/)
+
+  const wrapHtml = await renderMdxPost(body, {
+    extensions: { autolinkHeadings: { behavior: 'wrap' } },
+  })
+  assert.match(
+    wrapHtml,
+    /<h2 id="hello-world"><a href="#hello-world" class="amamo-heading-anchor">Hello World<\/a><\/h2>/,
+  )
+  // Heading that already contains an anchor must not create nested <a>.
+  assert.match(wrapHtml, /<h2 id="see-guide">See <a href="\/guide">Guide<\/a><\/h2>/)
+
+  // Verify `toc` does NOT contain the injected anchor link.
+  const tocConfig = normalizeConfig({
+    ...sourceConfig,
+    highlight: false,
+    mdx: { extensions: { autolinkHeadings: true } },
+  })
+  const mod =
+    prepareNativeBatch(tocConfig, [
+      {
+        collection: 'posts',
+        file: '/project/content/posts/toc-anchor.mdx',
+        key: 'toc-anchor',
+        source: '---\ntitle: TOC\n---\n## Section One\n',
+      },
+    ]).finish([])[0]?.module ?? ''
+  const tocLine = mod.split('\n').find((line) => line.startsWith('export const toc = '))
+  assert.ok(tocLine)
+  assert.doesNotMatch(tocLine, /amamo-heading-anchor/)
+})
+
+test('renders wiki links with aliases, fragments, table cells, and safety guards', async () => {
+  const body = [
+    'See [[Getting Started]], [[guides/My Page|Custom **Label**]], [[Page#Route Planning|Jump]], [[#Local Section]].',
+    '',
+    'Skip ![[embed]], \\[[escaped]], [[]], [[../secret]], [[javascript:alert(1)]], [[https://evil.com]].',
+    '',
+    '| Ref |',
+    '| --- |',
+    '| [[Table Page\\|Table Alias]] |',
+  ].join('\n')
+
+  const html = await renderMdxPost(body, {
+    extensions: {
+      wikiLinks: { basePath: '/notes', suffix: '.html' },
+    },
+  })
+
+  assert.match(
+    html,
+    /<a href="\/notes\/getting-started\.html" data-wikilink="Getting Started">Getting Started<\/a>/,
+  )
+  assert.match(
+    html,
+    /<a href="\/notes\/guides\/my-page\.html" data-wikilink="guides\/My Page">Custom <strong>Label<\/strong><\/a>/,
+  )
+  assert.match(
+    html,
+    /<a href="\/notes\/page\.html#route-planning" data-wikilink="Page#Route Planning">Jump<\/a>/,
+  )
+  assert.match(html, /<a href="#local-section" data-wikilink="#Local Section">Local Section<\/a>/)
+  assert.match(
+    html,
+    /Skip !\[\[embed\]\], \[\[escaped\]\], \[\[\]\], \[\[\.\.\/secret\]\], \[\[javascript:alert\(1\)\]\], \[\[<a href="https:\/\/evil\.com">https:\/\/evil\.com<\/a>\]\]\./,
+  )
+  assert.match(
+    html,
+    /<td><a href="\/notes\/table-page\.html" data-wikilink="Table Page">Table Alias<\/a><\/td>/,
+  )
+})
+
+test('keeps Shiki block alignment and cache invalidation intact with all extensions enabled', async () => {
+  const source = [
+    '---',
+    'title: All Extensions',
+    '---',
+    '*[MDX]: Markdown with JSX',
+    '',
+    '## Intro',
+    '',
+    '> [!TIP] Code inside alert',
+    '> ```ts',
+    '> const a = 1',
+    '> ```',
+    '',
+    ':::details Code inside container',
+    '```ts',
+    'const b = 2',
+    '```',
+    ':::',
+    '',
+    'Formula $x^2$ plus H~2~O and ==MDX== and "quotes" -- [[Intro]].',
+  ].join('\n')
+
+  const allConfig = normalizeConfig({
+    ...sourceConfig,
+    mdx: {
+      extensions: {
+        abbreviations: true,
+        alerts: true,
+        autolinkHeadings: true,
+        containers: true,
+        definitionLists: true,
+        emphasisDots: true,
+        externalLinks: true,
+        figures: true,
+        inserted: true,
+        mark: true,
+        ruby: { lang: 'ja' },
+        smartypants: true,
+        spoiler: true,
+        subscripts: true,
+        superscripts: true,
+        wikiLinks: true,
+      },
+      hardBreaks: true,
+      math: {},
+    },
+  })
+  const input = {
+    collection: 'posts',
+    file: '/project/content/posts/all.mdx',
+    key: 'all',
+    source,
+  }
+  const batch = prepareNativeBatch(allConfig, [input])
+  assert.equal(batch.codeBlocks.length, 2)
+  const renderer = await createShikiRenderer(allConfig.highlight)
+  try {
+    const record = batch.finish(await renderer.highlight(batch.codeBlocks))[0]
+    assert.ok(record)
+    assert.match(record.module, /data-alert/)
+    assert.match(record.module, /data-container/)
+    assert.match(record.module, /amamo-math-inline/)
+    assert.match(record.module, /_components\.mark/)
+    assert.match(record.module, /_components\.abbr/)
+    assert.match(record.module, /_components\.sub/)
+    assert.match(record.module, /--shiki-dark/)
+
+    // Changing any extension config changes the BLAKE3 cache key.
+    const toggledConfig = normalizeConfig({
+      ...sourceConfig,
+      mdx: {
+        extensions: {
+          abbreviations: true,
+          alerts: true,
+          autolinkHeadings: true,
+          containers: true,
+          definitionLists: true,
+          emphasisDots: true,
+          externalLinks: true,
+          figures: true,
+          inserted: true,
+          mark: false,
+          ruby: { lang: 'ja' },
+          smartypants: true,
+          spoiler: true,
+          subscripts: true,
+          superscripts: true,
+          wikiLinks: true,
+        },
+        hardBreaks: true,
+        math: {},
+      },
+    })
+    const batch2 = prepareNativeBatch(toggledConfig, [input])
+    const record2 = batch2.finish(await renderer.highlight(batch2.codeBlocks))[0]
+    assert.ok(record2)
+    assert.notEqual(record.cacheKey, record2.cacheKey)
+  } finally {
+    renderer.dispose()
   }
 })

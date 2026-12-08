@@ -1,180 +1,209 @@
 ---
-description: 安装 @amamo/mdx，定义一个集合，编译一篇文档并使用生成产物。
+description: 安装 @amamo/mdx、定义集合 schema、启用可选 Markdown 扩展、接入 Vite 或 Next 并导入编译产物。
 ---
 
 # 快速开始
 
-本指南从一个 `content/posts/hello.mdx` 文件开始，最终得到宿主可 import 的模块、集合注册表
-和配套声明文件。
+本指南带你从零创建一个内容目录，最终完成 MDX 组件导入、类型化集合注册表与 JSON manifest 的生成。
 
-## 要求
+## 前置要求
 
-- **Node.js 20.19 或更新版本。** 这是包声明的最低引擎版本。
-- **受支持的原生目标。** 绑定没有 JavaScript 或 WASI 回退，详见[原生目标](/zh-CN/native-targets/)。
-- **宿主应用使用 React 19。** 默认 `jsxImportSource` 是 `react`。
-- **MDX 作者可信。** 编译后的 MDX 可以在宿主应用中执行 JavaScript。
+- **Node.js 20.19** 或更新版本。
+- **[受支持的原生目标](/zh-CN/native-targets/)**（不提供 JavaScript 或 WASI 回退）。
+- 使用默认 `'react'` `jsxImportSource` 时，宿主应用需使用 **React 19**。
+- **可信的 MDX 作者**：编译后的 MDX 模块会在宿主应用中执行 JavaScript。
 
-## 安装
+## 接入步骤
 
-<InstallTabs packageName="@amamo/mdx" />
+<Steps>
+  <Step title="安装 @amamo/mdx">
+    <InstallTabs packageName="@amamo/mdx" />
 
-发布的根包会在安装时选择匹配的平台包。不要在不同操作系统、CPU 架构或 Linux libc 之间
-复制 `node_modules`。
+    包管理器会根据当前操作系统、CPU 架构与 Linux libc 自动安装对应的 `@amamo/mdx-*` 原生二进制包。
+    更换平台时请重新安装依赖，切勿跨平台直接复制 `node_modules`。
 
-## 添加文档
+  </Step>
 
-创建集合目录和第一篇文档：
+  <Step title="创建第一篇文档">
+    创建 `content/posts/hello.mdx`：
 
-```mdx
----
-title: 你好
----
+    ```mdx
+    ---
+    title: 你好 @amamo/mdx
+    publishedAt: 2026-08-15
+    ---
 
-# 你好
+    # 欢迎
 
-这篇文档由 @amamo/mdx 编译。
-```
+    这篇文档在构建期编译，支持 ==高亮文本== 与 H~2~O 下标。
 
-将它保存为 `content/posts/hello.mdx`。
+    > [!TIP]
+    > 所有可选 Markdown 扩展默认输出语义化 HTML，不注入内联样式。
+    ```
 
-## 定义集合
+  </Step>
 
-集合 schema 使用包内与 Zod 兼容的 `z.object`；其它配置值必须是可序列化的纯数据。
-`defineConfig` 是向支持 TypeScript 的工具暴露配置类型的恒等辅助函数；创建编译器或适配器时
-才会转换 schema、执行校验并应用默认值。
+  <Step title="在 amamo.config.mjs 中定义集合">
+    `defineConfig` 仅提供类型提示而不修改入参；创建编译器或适配器时才会执行 schema 转换、冲突检测与默认值归一化。
 
-```js
-// amamo.config.mjs
-import { defineConfig, z } from '@amamo/mdx'
+    ```js
+    // amamo.config.mjs
+    import { defineConfig, z } from '@amamo/mdx'
 
-export default defineConfig({
-  root: import.meta.dirname,
-  collections: {
-    posts: {
-      directory: 'content/posts',
-      schema: z.object({ title: z.string() }),
-    },
-  },
-  manifests: {
-    public: {
-      output: '.amamo-mdx/public.json',
-      fields: {
-        key: 'key',
-        slug: 'slug',
-        title: 'title',
+    export default defineConfig({
+      root: import.meta.dirname,
+      collections: {
+        posts: {
+          directory: 'content/posts',
+          schema: z.object({
+            title: z.string(),
+            publishedAt: z.string().optional(),
+            draft: z.boolean().default(false),
+          }),
+        },
       },
-    },
-  },
-})
-```
+      derived: {
+        readingTime: true,
+      },
+      mdx: {
+        extensions: {
+          alerts: true,
+          headingIds: true,
+          mark: true,
+          subscripts: true,
+        },
+      },
+      manifests: {
+        public: {
+          output: '.amamo-mdx/public.json',
+          fields: {
+            key: 'key',
+            slug: 'slug',
+            title: 'title',
+            readingTime: 'derived.readingTime',
+          },
+        },
+      },
+    })
+    ```
 
-完整构建开始前，`content/posts` 目录必须存在。集合、缓存、生成目录和 manifest 的相对路径
-都从 `root` 解析。
+    完整构建前集合 `directory` 必须已存在。所有相对路径（`directory`、`generatedDirectory`、
+    `cache.directory` 与 `manifests.*.output`）均相对 `root` 解析。
 
-## 选择由谁管理构建
+  </Step>
 
-### Vite
+  <Step title="接入 Vite、Next 或直接构建脚本">
+    <Tabs defaultValue="vite">
+      <Tab label="Vite 8" value="vite">
+        ```ts
+        // vite.config.ts
+        import { amamoMdx } from '@amamo/mdx/vite'
+        import { defineConfig } from 'vite'
 
-```ts
-// vite.config.ts
-import { amamoMdx } from '@amamo/mdx/vite'
-import { defineConfig } from 'vite'
+        import amamo from './amamo.config.mjs'
 
-import amamo from './amamo.config.mjs'
+        export default defineConfig({
+          plugins: [amamoMdx(amamo)],
+        })
+        ```
 
-export default defineConfig({ plugins: [amamoMdx(amamo)] })
-```
+        Vite 会在启动时执行完整构建、直接转换被导入的 MDX 模块、在热更新中追踪引用的 Markdown 媒体文件，
+        并在文档增删改时刷新生成产物。
+      </Tab>
 
-Vite 会执行一次完整的启动构建，直接转换被 import 的内容，并通过自己的 watcher 处理新增、
-修改和删除事件。
+      <Tab label="Next 16" value="next">
+        ```ts
+        // next.config.ts
+        import { withAmamoMdx } from '@amamo/mdx/next'
 
-### Next
+        import amamo from './amamo.config.mjs'
 
-```ts
-// next.config.ts
-import { withAmamoMdx } from '@amamo/mdx/next'
+        export default withAmamoMdx(amamo)({
+          reactStrictMode: true,
+        })
+        ```
 
-import amamo from './amamo.config.mjs'
+        Next 在 `next dev` 中执行 `scan()` 并启动递归监听（loader 按需编译缺失缓存），在 `next build`
+        中执行完整 `build()`。使用 Next 适配器时必须保持 `cache` 启用。
+      </Tab>
 
-export default withAmamoMdx(amamo)({ reactStrictMode: true })
-```
+      <Tab label="直接 API" value="api">
+        ```js
+        // build-content.mjs
+        import { createCompiler } from '@amamo/mdx'
 
-Next 会在开发或生产打包前构建持久化缓存，再为 Turbopack 和 Webpack 注册只读 loader。使用
-这个适配器时必须保持缓存启用。
+        import amamo from './amamo.config.mjs'
 
-### 直接 API
+        const compiler = await createCompiler(amamo)
+        try {
+          const result = await compiler.build()
+          console.log(result)
+        } finally {
+          await compiler.dispose()
+        }
+        ```
 
-```js
-// build-content.mjs
-import { createCompiler } from '@amamo/mdx'
+        通过 `node build-content.mjs` 运行。若共享生成产物需要反映完整集合，请在调用增量
+        `transform()` 或 `remove()` 前先执行 `build()`。
+      </Tab>
+    </Tabs>
 
-import amamo from './amamo.config.mjs'
+  </Step>
 
-const compiler = await createCompiler(amamo)
-try {
-  const result = await compiler.build()
-  console.log(result)
-} finally {
-  await compiler.dispose()
-}
-```
+  <Step title="在应用中导入内容">
+    像导入普通组件一样导入 MDX 文件及其编译期元数据：
 
-运行这个脚本：
+    ```tsx
+    import Post, { frontmatter, readingTime, toc } from './content/posts/hello.mdx'
 
-```sh
-node build-content.mjs
-```
+    export function Page() {
+      return (
+        <main>
+          <h1>{frontmatter.title}</h1>
+          <p>预计阅读 {readingTime.minutes} 分钟</p>
+          <Post />
+        </main>
+      )
+    }
+    ```
 
-如果生成产物必须表示整个集合，请在 `transform()` 或 `remove()` 前先调用 `build()`。增量方法
-只更新编译器当前的内存记录集，不会自行发现未出现的同级文档。
+    或导入生成的集合注册表并按需延迟加载文档：
 
-## 导入内容
+    ```ts
+    import { collections } from './.amamo-mdx/collections.mjs'
 
-在已配置的 Vite 或 Next 应用中，可以像模块一样导入 MDX：
+    const published = collections.posts.filter((doc) => !doc.frontmatter.draft)
+    const hello = published.find((doc) => doc.slug === 'hello')
+    const module = await hello?.load()
+    ```
 
-```tsx
-import Post, { frontmatter } from './content/posts/hello.mdx'
+    `load()` 会直接导入原始 `.mdx` 文件路径，因此必须运行在配置了 Vite 插件或 Next loader 的打包环境中。
 
-export function Page() {
-  return (
-    <main>
-      <h1>{frontmatter.title}</h1>
-      <Post />
-    </main>
-  )
-}
-```
+  </Step>
+</Steps>
 
-也可以在应用代码中导入生成的集合注册表：
+## 生成目录结构
 
-```ts
-import { collections } from './.amamo-mdx/collections.mjs'
+使用上述配置构建后，会生成以下文件：
 
-const hello = collections.posts.find((document) => document.slug === 'hello')
-const module = await hello?.load()
-```
+<FileTree>
+  <FileTreeFolder name=".amamo-mdx">
+    <FileTreeFolder name="cache">
+      <FileTreeFile name="<blake3-prefix>/<key>.cache" />
+    </FileTreeFolder>
+    <FileTreeFile name="collections.d.mts" />
+    <FileTreeFile name="collections.mjs" />
+    <FileTreeFile name="index.json" />
+    <FileTreeFile name="public.json" />
+  </FileTreeFolder>
+</FileTree>
 
-`load()` 会 import 原始 MDX 路径，因此它必须运行在已经配置 Vite 插件或 Next loader 的宿主中。
+- `collections.mjs`：按确定性排序的文档元数据（`derived`、`frontmatter`、`key`、`locale`、`slug`）与 `load()`。
+- `collections.d.mts`：配套 TypeScript 声明文件，引用 `IStructuredData` 与 `ITocItem`。
+- `index.json`：带版本号的 Next loader 索引（Vite 不读取）。
+- `cache/`：可复用的完整编译缓存条目（已内含 Shiki 高亮）。
+- `public.json`：你配置的 manifest（可通过 `manifests.*.output` 输出到任意位置）。
 
-## 生成文件
+请将 `.amamo-mdx/` 加入 `.gitignore`，除非你的工程刻意将生成产物纳入版本控制。
 
-使用上面的配置，第一次构建会写出：
-
-```text
-.amamo-mdx/
-  cache/
-  collections.d.mts
-  collections.mjs
-  index.json
-  public.json
-```
-
-- `collections.mjs` 包含排序后的元数据和延迟 import。
-- `collections.d.mts` 是集合注册表的配套声明文件。
-- `index.json` 把源码路径映射到 Next loader 使用的缓存记录；Vite 不读取它。
-- `cache/` 保存可复用的编译记录，其中已经包含高亮结果。
-- `public.json` 是配置的 manifest；不同的 `output` 可以把 manifest 放到其它位置。
-
-把 `.amamo-mdx/` 加入宿主仓库的忽略文件。字节未变化的共享文件和 manifest 不会被重写。
-
-接下来阅读[配置参考](/zh-CN/configuration/)，了解全部可用选项及其默认值。
+接下来可阅读[配置参考](/zh-CN/configuration/)或[Markdown 扩展语法指南](/zh-CN/markdown-extensions/)。

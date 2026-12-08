@@ -1,17 +1,15 @@
-# Contributing to @amamo/mdx
+# Contributing to `@amamo/mdx`
 
-This repository ships one ESM package, seven platform-specific native packages, and a bilingual
-documentation site. A complete change may cross the TypeScript orchestration layer and the Rust
-native binding, so use the full quality gate before handing work off.
+This repository ships one ESM package (`@amamo/mdx`), seven platform-specific native packages under `npm/`, a Next.js integration fixture, and a bilingual Doctrine documentation site. Changes frequently span both the TypeScript orchestration layer and the Rust native binding, so run the full verification gate before submitting work.
 
 ## Prerequisites
 
-- Node.js 20.19 or newer. CI currently runs Node.js 24.
-- pnpm 12.23.0.
-- Rust 1.97.1 with `rustfmt` and `clippy`.
+- **Node.js 20.19** or newer (CI runs Node.js 24).
+- **pnpm 12.23.0**.
+- **Rust 1.97.1** with `rustfmt` and `clippy` (pinned in [rust-toolchain.toml](./rust-toolchain.toml)).
 - A supported local target from [the native target list](./apps/docs/docs/native-targets.mdx).
 
-## Set up the repository
+## Setup and verification
 
 ```sh
 pnpm install
@@ -19,31 +17,29 @@ pnpm run build
 pnpm run check
 ```
 
-`pnpm run build` compiles the native binding for the current machine before compiling TypeScript.
-The generated `.node`, `native.d.ts`, `dist/`, `target/`, `.amamo-mdx/`, and documentation build
-directories are intentionally ignored.
+`pnpm run build` compiles the Rust N-API addon for the current host (`index.<target>.node` + `native.d.ts`) and compiles TypeScript into `dist/`. Generated binaries, `dist/`, `target/`, `.amamo-mdx/`, and `.doctrine/` directories are gitignored.
 
 ## Repository map
 
-| Path                  | Responsibility                                                            |
-| --------------------- | ------------------------------------------------------------------------- |
-| `src/config.ts`       | Public configuration types, validation, defaults, and path normalization. |
-| `src/compiler.ts`     | Discovery, operation serialization, watch mode, and generated outputs.    |
-| `src/shiki.ts`        | Shiki engine and language loading.                                        |
-| `src/vite.ts`         | Vite plugin lifecycle and watcher integration.                            |
-| `src/next.ts`         | Next config wrapper and startup compiler.                                 |
-| `src/next-loader.cts` | Read-only Next loader for compiled cache records.                         |
-| `native/src/`         | MDX parsing, schema validation, HAST transforms, cache, and manifests.    |
-| `src/__tests__/`      | Vitest integration tests using the real native binding.                   |
-| `fixtures/next/`      | Next Turbopack and Webpack build fixture.                                 |
-| `apps/docs/docs/`     | English and `zh-CN` documentation source.                                 |
-| `.tours/`             | Source-anchored CodeTour walkthroughs for new maintainers.                |
+| Path                  | Responsibility                                                                    |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `src/config.ts`       | Public configuration types, validation, conflict checks, and path normalization.  |
+| `src/compiler.ts`     | Discovery, serialized queue, watch mode, and shared registry/index emission.      |
+| `src/shiki.ts`        | Shiki highlighter lifecycle, bundled transformers, and on-demand grammar loading. |
+| `src/vite.ts`         | Vite 8 plugin lifecycle, media dependency invalidation, and dev watcher.          |
+| `src/next.ts`         | Next 16 config wrapper, phase-aware scan/build, and recursive watcher.            |
+| `src/next-loader.cts` | Read-only Turbopack/Webpack loader with `index.json` verification and fallback.   |
+| `src/next-runtime.ts` | On-demand Next document compilation and shared Shiki renderer memoization.        |
+| `native/src/`         | Rust frontmatter validation, MDAST/HAST extensions, RaTeX math, cache, manifests. |
+| `src/__tests__/`      | Vitest integration tests exercising the real native binding and adapters.         |
+| `fixtures/next/`      | Next 16 fixture built with both Turbopack and Webpack in CI.                      |
+| `apps/docs/docs/`     | English and `zh-CN` Doctrine documentation sources.                               |
 
-See [the architecture codemap](./docs/CODEMAPS/architecture.md) for the end-to-end compile path.
+See [the architecture codemap](./docs/CODEMAPS/architecture.md) for the complete compilation flow.
 
 ## Commands
 
-The following table is derived from the root `package.json` scripts.
+The table below reflects the root `package.json` scripts.
 
 <!-- AUTO-GENERATED:START package-scripts -->
 
@@ -71,25 +67,21 @@ The following table is derived from the root `package.json` scripts.
 
 <!-- AUTO-GENERATED:END package-scripts -->
 
-`DOCS_SITE_URL` optionally sets the canonical site URL during `docs:build`; local builds default to
-`http://localhost/`.
+`DOCS_SITE_URL` optionally sets the canonical site URL during `docs:build`; local builds default to `http://localhost/`.
 
-## Tests and documentation
+## Tests and documentation rules
 
-- Keep spec files in `src/__tests__/` with a one-to-one source filename; non-spec helpers such as
-  `fixture.ts` may be shared there.
-- Resolve the real native binding in integration tests. Mock only external process or filesystem
-  boundaries that the test does not own.
-- Update the English and `.zh-CN.mdx` page together. Keep frontmatter order and reader-visible facts
-  aligned between locales.
-- Run `pnpm run check:docs` after changing MDX, links, navigation, or Doctrine configuration.
-- Do not hand-edit generated files under `dist/`, `.amamo-mdx/`, `.doctrine/`, or native build output.
+- Keep spec files in `src/__tests__/` paired with their source module; shared test utilities belong in `src/__tests__/fixture.ts`.
+- Run integration tests against the real native addon. Mock only external boundaries not owned by the test.
+- Always update both the English (`*.mdx`) and Chinese (`*.zh-CN.mdx`) documentation pages together, keeping frontmatter keys and reader-facing facts aligned.
+- Notice that `apps/docs` compiles with the published `@amamo/doctrine` dependency, so documentation pages must use standard MDX and Doctrine components rather than un-published syntax additions.
+- Run `pnpm run check:docs` after editing documentation, links, navigation metadata, or `doctrine.config.ts`.
+- Never hand-edit generated files under `dist/`, `.amamo-mdx/`, `.doctrine/`, or `native.d.ts`.
 
 ## Pull request checklist
 
-- The change has one clear responsibility.
-- Public behavior and configuration defaults match the implementation.
-- Regression tests protect non-trivial behavior changes.
-- Both documentation locales are updated when public behavior changes.
-- `pnpm run check` passes.
-- No generated or temporary planning files are included.
+- Changes have a single, focused responsibility.
+- Public types, defaults, and diagnostics match the runtime implementation.
+- Non-trivial syntax or compiler changes include Rust unit tests and end-to-end Vitest coverage.
+- Both English and `zh-CN` documentation are updated when public behavior changes.
+- `pnpm run check` passes without warnings.

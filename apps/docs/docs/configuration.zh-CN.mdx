@@ -1,12 +1,10 @@
 ---
-description: 集合、MDX、数学公式、高亮、媒体、派生字段、manifest、缓存和生成产物的准确默认值与行为。
+description: 完整配置参考：集合定义、Markdown 扩展开关、RaTeX 数学公式、Shiki 高亮、媒体重写、派生元数据、JSON manifest 与缓存策略。
 ---
 
-# 配置
+# 配置参考
 
-`defineConfig` 会原样返回参数。`normalizeConfig` 才是运行时边界：它把集合的 Zod schema 转成
-JSON Schema、拒绝其它非纯数据、应用默认值、解析路径，并返回所有编译器和适配器共用的
-`IAmamoMDXConfig`。
+`defineConfig` 是零开销的类型辅助函数，原样返回传入对象。`normalizeConfig` 是实际的运行时边界：它会校验所有非 schema 配置项为纯可序列化数据、将 Zod 集合 schema 转为 JSON Schema Draft 2020-12、检查扩展冲突与校验上限、相对 `root` 解析路径并填充全部默认值，返回 `IAmamoMDXConfig`。
 
 ```ts
 import { defineConfig, z } from '@amamo/mdx'
@@ -21,24 +19,23 @@ export default defineConfig({
 })
 ```
 
-至少需要一个集合。
+配置至少需要声明一个集合。
 
 ## 顶层配置
 
-| 键                   | 默认值          | 作用                                             |
-| -------------------- | --------------- | ------------------------------------------------ |
-| `root`               | `process.cwd()` | 相对配置路径的基准目录。                         |
-| `collections`        | 必填            | 内容目录、schema、locale 和 slug。               |
-| `mdx`                | 见下文          | MDX 语法、数学公式和 JSX runtime 选项。          |
-| `highlight`          | 启用 Shiki      | 语法高亮策略；设为 `false` 可禁用。              |
-| `media`              | 启用重写        | Markdown 媒体 import 策略；设为 `false` 可禁用。 |
-| `derived`            | 全部关闭        | 阅读时间和最后修改时间。                         |
-| `manifests`          | `{}`            | 命名 JSON 投影。                                 |
-| `cache`              | 启用            | 持久化编译记录；设为 `false` 可禁用。            |
-| `generatedDirectory` | `.amamo-mdx`    | 注册表、声明文件和 Next 私有索引目录。           |
+| 键                   | 默认值       | 用途                                         |
+| -------------------- | ------------ | -------------------------------------------- |
+| `root`               | `cwd()`      | 解析所有相对路径的基准根目录                 |
+| `collections`        | 必填         | 内容目录、schema、多语言与 slug 规则         |
+| `mdx`                | 见下文       | GFM、Markdown 扩展、数学公式与 JSX runtime   |
+| `highlight`          | 启用 Shiki   | 代码块高亮策略（设 `false` 关闭）            |
+| `media`              | 启用         | Markdown 相对媒体静态导入（设 `false` 关闭） |
+| `derived`            | 全部 `false` | 构建期 `readingTime` 与 `lastModified`       |
+| `manifests`          | `{}`         | 输出到自定义路径的 JSON 清单投影             |
+| `cache`              | 启用         | BLAKE3 + Zstd 持久化缓存（设 `false` 关闭）  |
+| `generatedDirectory` | `.amamo-mdx` | `collections.mjs`、`.d.mts` 与索引输出目录   |
 
-除集合的 Zod schema 外，函数、symbol、访问器、类实例、循环引用、`undefined`、`bigint` 和
-非有限数字都会被拒绝。检查发生在配置模块本身已经 import 之后，因此不会沙箱化那个模块。
+除 `collections.*.schema` 外，函数、symbol、getter/setter、类实例、循环引用、`undefined`、`bigint` 与非有限数值均会抛出 `AMAMO_CONFIG_NOT_SERIALIZABLE`。校验在配置模块导入完成后运行，不对模块本身做沙箱隔离。
 
 ## 集合
 
@@ -59,93 +56,222 @@ collections: {
 }
 ```
 
-| 键                | 默认值              | 行为                                            |
-| ----------------- | ------------------- | ----------------------------------------------- |
-| `directory`       | 必填                | 从 `root` 解析；调用 `build()` 前目录必须存在。 |
-| `extensions`      | `['.mdx']`          | 纳入集合的后缀；每项必须以 `.` 开头。           |
-| `locales`         | 无                  | 可选的基于文件名的 locale 映射。                |
-| `schema`          | 必填                | 校验 YAML frontmatter 的 Zod object schema。    |
-| `slug.indexNames` | `['index', 'page']` | 推导 slug 时省略的 basename。                   |
+| 键                | 默认值              | 用途                                     |
+| ----------------- | ------------------- | ---------------------------------------- |
+| `directory`       | 必填                | 内容目录（相对 `root`），构建前必须存在  |
+| `extensions`      | `['.mdx']`          | 非空后缀数组，每项必须以 `.` 开头        |
+| `locales`         | 无                  | 可选 `{ default, names }` 后缀多语言映射 |
+| `schema`          | 必填                | 兼容 `IFrontmatterSchema` 的对象 schema  |
+| `slug.indexNames` | `['index', 'page']` | 推导 `slug` 时省略的索引文件名           |
 
-包内维护 Zod，并对外提供兼容的 `z` builder。配置边界是结构化的 `IFrontmatterSchema` 接口，
-因此也可以传入其它兼容的 object schema。Object schema 会转换为 JSON Schema Draft 2020-12；
-原始 JSON Schema 对象会被拒绝。Rust 会在校验前应用 `.default()` 值，但不会执行 Zod parse、
-类型转换、transform 或自定义 refinement。请只使用可表示为 JSON Schema 的类型和内置检查。
-诊断可能包含用户提交的值；不要把原始构建错误暴露给不可信用户。
+`@amamo/mdx` 重新导出了兼容 Zod 的 `z` 构造器。Rust 会在校验 JSON Schema Draft 2020-12 之前递归注入 `.default(...)` 默认值，但**不会**执行 Zod `.transform()`、类型强制转换或自定义 `.refine()`。请仅使用可由 JSON Schema 表达的类型与校验。
 
-配置 locale 后，无后缀文件使用默认 locale；`page.zh-CN.mdx` 这样的已知后缀会选择对应 locale。
-默认 locale 必须出现在 `names` 中。文档身份推导如下：
+配置 `locales` 时，`locales.default` 必须包含在 `locales.names` 中。不带已知语言后缀的文件归入默认语言：
 
 ```text
-posts/guide.mdx          -> slug "guide", key "en:guide", locale "en"
+posts/guide.mdx          -> slug "guide", key "en:guide",    locale "en"
 posts/guide.zh-CN.mdx    -> slug "guide", key "zh-CN:guide", locale "zh-CN"
-posts/index.mdx          -> slug "/",     key "en:/",     locale "en"
+posts/index.mdx          -> slug "/",     key "en:/",        locale "en"
 ```
 
-没有 locale 配置时，key 就是 slug。完整构建会拒绝同一集合内的重复 key。
+未配置 `locales` 时，`key` 等于 `slug` 且省略 `locale`。同集合内重复的 `(collection, key)` 会导致 `build()` 抛出 `AMAMO_DOCUMENT_DUPLICATE_KEY`。
 
-> Next 适配器目前只注册 `*.mdx`。直接编译器和 Vite 插件可以处理自定义集合后缀，但内置
-> Next loader 不可以。
+<Callout title="Next 适配器的扩展名限制" variant="note">
+  内置 Next loader 固定匹配 `*.mdx`。自定义后缀（如 `.md`）仅在 Vite 插件与直接编译器 API 中生效。
+</Callout>
 
 ## MDX
 
 ```ts
 mdx: {
-  extensions: {
-    definitionLists: false,
-    footnotes: true,
-    headingIds: false,
-    taskLists: true,
-  },
   gfm: true,
   hardBreaks: false,
   jsxImportSource: 'react',
-  math: false,
   providerImportSource: '',
+  math: false,
+  extensions: {},
 }
 ```
 
-| 键                     | 默认值    | 行为                                                     |
-| ---------------------- | --------- | -------------------------------------------------------- |
-| `extensions`           | 见下文    | 可选 Markdown 语法。                                     |
-| `gfm`                  | `true`    | 启用整套 GFM；脚注与任务列表可以单独覆盖。               |
-| `hardBreaks`           | `false`   | 把文本节点内的换行转换成 `<br>`。                        |
-| `jsxImportSource`      | `'react'` | 编译模块使用的 JSX runtime 包。                          |
-| `math`                 | 关闭      | 构建期数学解析与渲染；设为 `{}` 启用。                   |
-| `providerImportSource` | `''`      | 可选的 MDX 组件 provider import；空字符串表示不导入。    |
-| `ruby`                 | 关闭      | 设为 `{}` 启用行内注音，或用 `{ lang: 'ja' }` 指定语言。 |
+| 键                     | 默认值    | 用途                                            |
+| ---------------------- | --------- | ----------------------------------------------- |
+| `gfm`                  | `true`    | GFM 默认总开关，供各项 GFM 子语法继承           |
+| `hardBreaks`           | `false`   | 将文本节点内的单个换行符转为 `<br>`             |
+| `jsxImportSource`      | `'react'` | 编译产物导入的 JSX runtime 包名                 |
+| `providerImportSource` | `''`      | 可选 MDX 组件 provider 路径（留空则不注入）     |
+| `math`                 | `false`   | 构建期 RaTeX 数学 SVG（传 `{}` 或配置对象启用） |
+| `extensions`           | 见下文    | 23 项独立可控的 Markdown 扩展与 GFM 细粒度开关  |
 
-手写的 ESM 和 MDX JSX 仍会进入编译模块。`providerImportSource` 控制 MDX 组件 provider 的
-接线，不是保留或删除 JSX 的开关。
+## Markdown 扩展
 
-### Markdown 扩展
+`mdx.extensions` 下共有 23 个可选键。纯布尔扩展接受 `true` / `false`；支持详细配置的扩展接受 `boolean` 或选项对象（传入对象即视为启用）。
 
-启用 `mdx.ruby` 后，写下 `｜華燭《かしょく》`，即可在「華燭」上方显示「かしょく」。
-开头用全角竖线，正文和读音写在同一行。表格单元格和脚注里也能使用。用行内代码可以原样展示这种写法。
+完整的语法写法、渲染输出、组件覆盖与 CSS 钩子请参阅 [Markdown 扩展语法](/zh-CN/markdown-extensions/)。
 
-每项受支持的扩展都可以独立启用：
+### GFM 开关
 
-| 键                | 默认值   | 行为                                             |
-| ----------------- | -------- | ------------------------------------------------ |
-| `definitionLists` | `false`  | `词条` 紧接 `: 定义`，编译为 `<dl>/<div>` 结构。 |
-| `footnotes`       | 继承 GFM | `引用[^id]` 与 `[^id]: 定义`。                   |
-| `headingIds`      | `false`  | 根据静态标题文字生成 ID。                        |
-| `taskLists`       | 继承 GFM | `- [ ] 待办` 与 `- [x] 完成`。                   |
+未显式指定时，各项 GFM 子语法默认继承 `mdx.gfm`（默认 `true`）：
 
-显式设置 `footnotes` 或 `taskLists` 时以显式值为准，否则它们跟随 `gfm`。因此可以在关闭其余
-GFM 语法时单独启用它们，也可以在保留表格、自动链接等 GFM 语法时单独关闭。
+| 选项                       | 默认值        | 用途                                     |
+| -------------------------- | ------------- | ---------------------------------------- |
+| `autolinkLiterals`         | `mdx.gfm`     | 自动将裸 URL 与邮箱转为链接              |
+| `footnotes`                | `mdx.gfm`     | `[^id]` 脚注与按文档隔离的脚注 ID        |
+| `strikethrough`            | `mdx.gfm`     | `~~删除线~~`（`<del>`）                  |
+| `singleTildeStrikethrough` | `!subscripts` | 是否允许单波浪线 `~文本~` 解析为 `<del>` |
+| `tables`                   | `mdx.gfm`     | GFM 管道表格（`<table>`）                |
+| `taskLists`                | `mdx.gfm`     | `- [ ]` 与 `- [x]` 任务复选列表          |
 
-启用 `definitionLists` 后，词条行紧接 `: 定义` 会编译为按 `<div>` 分组的定义列表
-（`<dl><div><dt>...</dt><dd>...</dd></div></dl>`）。同一段落内连续紧排的多组词条与定义保留在
-同一个 `<dl>` 中，空行分隔新的 `<dl>`，缩进续行归入前一个 `<dd>`。
+<Callout title="下标与单波浪线删除线的互斥规则" variant="note">
+  启用 `subscripts: true` 时，`singleTildeStrikethrough` 默认自动关闭，避免 `H~2~O` 与 `<del>`
+  冲突。若同时显式将两者设为 `true`，会抛出 `AMAMO_CONFIG_INVALID`。
+</Callout>
 
-生成的脚注锚点会按文档增加命名空间，因此同一页面渲染多篇编译文档时不会产生重复 ID。自动
-标题 ID 会把文字转成小写、保留 Unicode 字母与数字、把其余连续字符替换为连字符，并为重复
-标题追加 `-2`、`-3`。需要手动固定 ID 时，可以直接写
-`<h2 id="custom-id">标题</h2>`。
+### 行内扩展
 
-这里不额外定义高亮或上下标的缩写语法；无需配置即可直接使用标准 MDX 元素
-`<mark>`、`<sub>` 与 `<sup>`。
+以下行内扩展默认全部关闭（`false`）：
+
+| 选项            | 默认值  | 用途                                                 |
+| --------------- | ------- | ---------------------------------------------------- |
+| `mark`          | `false` | `==高亮==` → `<mark>`                                |
+| `inserted`      | `false` | `++新增++` → `<ins>`                                 |
+| `superscripts`  | `false` | `x^2^` → `<sup>`                                     |
+| `subscripts`    | `false` | `H~2~O` → `<sub>`                                    |
+| `spoiler`       | `false` | `\|\|隐藏\|\|` 可聚焦剧透块                          |
+| `emphasisDots`  | `false` | `《《重点》》` CJK 着重号 / 傍点                     |
+| `ruby`          | `false` | `｜漢字《かんじ》` 行内注音（[参数](#ruby)）         |
+| `abbreviations` | `false` | `*[术语]: 说明` → `<abbr>`（[参数](#abbreviations)） |
+| `smartypants`   | `false` | 弯引号、破折号与省略号（[参数](#smartypants)）       |
+
+### 块级扩展
+
+以下块级扩展默认全部关闭（`false`）：
+
+| 选项              | 默认值  | 用途                                                      |
+| ----------------- | ------- | --------------------------------------------------------- |
+| `alerts`          | `false` | 全大写 `> [!NOTE]` 与折叠提示框（[参数](#alerts)）        |
+| `containers`      | `false` | 围栏容器 `:::name` 与 `:::details`（[参数](#containers)） |
+| `definitionLists` | `false` | `词条` + `: 定义` 定义列表（`<dl>`）                      |
+| `figures`         | `false` | 独立图片自动包裹 `<figure>`（[参数](#figures)）           |
+
+### 链接与标题
+
+| 选项               | 默认值  | 用途                                                                   |
+| ------------------ | ------- | ---------------------------------------------------------------------- |
+| `headingIds`       | `false` | 标题 ID、`[#custom-id]` 与 `toc`（开启 `autolinkHeadings` 时自动启用） |
+| `autolinkHeadings` | `false` | 为标题注入 `#id` 锚点链接（[参数](#autolinkheadings)）                 |
+| `externalLinks`    | `false` | 为外链自动附加 `target` 与 `rel`（[参数](#externallinks)）             |
+| `wikiLinks`        | `false` | `[[slug\|别名#章节]]` 双向链接（[参数](#wikilinks)）                   |
+
+### 可配置扩展的详细参数
+
+以下扩展传入 `true` 时使用各自默认值，也可传入部分字段覆盖。参数越界或非法时均会抛出 `AMAMO_CONFIG_INVALID`。
+
+#### `abbreviations`
+
+```ts
+abbreviations: {
+  definitions: {
+    HTML: 'HyperText Markup Language',
+  },
+}
+```
+
+- 术语：非空、单行、不含 `]`，单条 ≤ 128 字节。
+- 说明：经 `trim()` 后非空、单行，单条 ≤ 1 KiB；整个 `definitions` 总计 ≤ 64 KiB。
+- 文档内声明的 `*[术语]: 说明` 优先级高于全局 `definitions`。
+
+#### `alerts`
+
+```ts
+alerts: {
+  types: ['note', 'tip', 'important', 'warning', 'caution'],
+  foldable: true,
+}
+```
+
+- `types`：非空，最多 32 项，每项匹配 `/^[a-z][a-z0-9-]*$/i`（内部归一化为小写）。
+- 文档书写时标记**严格全大写**（如 `[!NOTE]`），不受 `types` 大小写影响。
+
+#### `autolinkHeadings`
+
+```ts
+autolinkHeadings: {
+  behavior: 'append', // 'append' | 'prepend' | 'wrap'
+  label: '#',
+}
+```
+
+- `behavior` 为 `'append'` 或 `'prepend'` 时，`label` 不能为空字符串。
+- 省略 `headingIds` 时会自动启用；若同时显式写 `headingIds: false` 会抛出 `AMAMO_CONFIG_INVALID`。
+
+#### `containers`
+
+```ts
+containers: {
+  names: ['note', 'warning', 'details'], // 省略则允许任意合法容器名
+}
+```
+
+- 省略 `names` 时，允许任意匹配 `/^[a-z][a-z0-9_-]*$/i` 的名称。
+- 传入 `names` 时必须非空，最多 64 项，且每项匹配上述正则。
+
+#### `externalLinks`
+
+```ts
+externalLinks: {
+  protocols: ['http', 'https'],
+  rel: ['noopener', 'noreferrer'],
+  target: '_blank', // 设为空字符串 '' 则不输出 target 属性
+}
+```
+
+- `protocols`：非空，最多 32 项，每项匹配 `/^[a-z][a-z0-9+.-]*$/i`。
+- `rel`：每项非空且不含空白字符（按不区分大小写去重）。
+- `target`：单行字符串，不得包含换行符。
+
+#### `figures`
+
+```ts
+figures: {
+  caption: 'title-or-alt', // 'title-or-alt' | 'title' | 'alt'
+}
+```
+
+#### `ruby`
+
+```ts
+ruby: {
+  lang: 'ja', // 可选 BCP 47 语言标签；默认省略
+}
+```
+
+- `lang`：指定时必须非空且不含空白字符。
+
+#### `smartypants`
+
+```ts
+smartypants: {
+  quotes: true,
+  dashes: 'oldschool', // boolean | 'oldschool' | 'inverted'
+  ellipses: true,
+}
+```
+
+- `'oldschool'`（或 `true`）：`--` → `–`（短破折号），`---` → `—`（长破折号）。
+- `'inverted'`：互换两者（`--` → `—`，`---` → `–`）；设为 `false` 则关闭破折号转换。
+
+#### `wikiLinks`
+
+```ts
+wikiLinks: {
+  basePath: '/',
+  slugify: 'github', // 'github' | 'preserve'
+  suffix: '',
+}
+```
+
+- `basePath`：禁止包含换行符以及 `javascript:`、`data:`、`vbscript:` 等危险协议。
+- `suffix`：禁止包含换行符、`#` 与 `?`。
 
 ## 数学公式
 
@@ -157,31 +283,25 @@ mdx: {
       '\\RR': '\\mathbb{R}',
     },
   },
-},
+}
 ```
 
-数学语法需要显式启用。`mdx.math: {}` 会渲染行内 `$x$` 与块级 `$$` 公式；`mdx.math: false`
-会把美元符号继续当成普通文字。`singleDollar: false` 可关闭 `$x$` 行内形式，适合货币内容较多的站点。
-使用默认值时，文字中的美元符号应写成 `\$`。
+数学解析默认关闭：传入 `mdx.math: {}` 启用，设为 `false` 或省略则保留 `$` 为普通文本。设 `singleDollar: false` 可关闭行内 `$x$`，仅保留块级 `$$` 公式。
 
-`macros` 把单个 TeX 控制序列映射到固定展开值。每个展开值不超过 1 KiB，命令名与展开值合计
-不超过 16 KiB。参数占位符以及 `\\def`、`\\newcommand` 等动态定义命令会被拒绝。配置会复制到每个
-公式的独立解析器中，因此定义不会在公式或文档之间泄漏。
+RaTeX 在 Rust 编译器内直接完成解析、排版与自包含 `<svg>` 输出——无需浏览器脚本、样式表、webfont 或 `dangerouslySetInnerHTML`。
 
-RaTeX 在 Rust 编译器内完成解析、排版与渲染。编译模块只包含自包含 SVG 输出，不需要浏览器
-数学运行时、样式表、webfont、原始 HTML 或 `dangerouslySetInnerHTML`。非法 TeX 产生
-`AMAMO_MATH_PARSE`；不安全、外部引用或无法嵌入字形的 SVG 产生 `AMAMO_MATH_RENDER`，不会
-静默回退到外部字体。KaTeX 字体未覆盖的 Unicode 字形可能使用构建机上的系统字体，因此不同
-构建机生成的轮廓可能不同。只有当构建机的回退字体许可嵌入与再分发时，才应发布这些字形。
+**自定义宏约束（`mdx.math.macros`）**：
 
-每个表达式最多包含 64 KiB TeX、100,000 个展开 token、8 MiB 或 100,000 个节点的解析 AST、
-合计 100,000 个展开后的 array 单元格、10,000 个排版项、任一方向 10,000 em、16 MiB SVG 与
-100,000 个 SVG 节点。语法与结构限制失败会产生 `AMAMO_MATH_PARSE`；排版或 SVG 限制失败会产生
-`AMAMO_MATH_RENDER`。
+- 键名必须为单个 TeX 控制序列（`^\\(?:[A-Za-z@]+|[^\s])$`）。
+- 仅支持静态展开（禁止 `#1`–`#9` 参数、`\def`/`\newcommand` 及循环依赖），在每个公式内独立注入、绝不泄漏。
+- 大小上限：单条展开 ≤ 1 KiB，总计 ≤ 16 KiB。
 
-行内 SVG 使用 RaTeX 的 depth 对齐基线，并通过 `currentColor` 继承文字颜色；显式 TeX 颜色仍会
-保留。外层元素提供 `role="math"`，并把原始表达式作为无障碍标签。RaTeX 当前不生成 MathML，
-因此公式文本不可选择，辅助技术接收到的是 TeX 标签而不是 MathML 树。
+**单公式资源上限**：
+
+- 解析阶段（`AMAMO_MATH_PARSE`）：源码 ≤ 64 KiB、展开 token ≤ 100,000、AST ≤ 8 MiB / 100,000 节点、矩阵单元格 ≤ 100,000。
+- 渲染阶段（`AMAMO_MATH_RENDER`）：排版项 ≤ 10,000、宽高 ≤ 10,000 em、SVG ≤ 16 MiB 且 ≤ 100,000 节点。
+
+内置 KaTeX 字体未覆盖的 Unicode 字符会从构建机系统字体嵌入字形轮廓；发布前请确认回退字体的分发授权。
 
 ## 语法高亮
 
@@ -196,21 +316,23 @@ highlight: {
 }
 ```
 
-| 键                  | 默认值           | 行为                                        |
-| ------------------- | ---------------- | ------------------------------------------- |
-| `provider`          | `'shiki'`        | 固定字面量；目前不提供其它 provider。       |
-| `engine`            | `'oniguruma'`    | Shiki 的 `oniguruma` 或 `javascript` 引擎。 |
-| `languages`         | `'auto'`         | 按需加载，或预加载列出的内置语言。          |
-| `themes`            | Vitesse 明暗主题 | Shiki 内置主题名。                          |
-| `unknownLanguage`   | `'error'`        | 拒绝未知语言，或按 `'plain'` 渲染。         |
-| `colorReplacements` | `{}`             | Shiki 的颜色替换映射。                      |
+| 键                  | 默认值                 | 用途                                               |
+| ------------------- | ---------------------- | -------------------------------------------------- |
+| `provider`          | `'shiki'`              | 高亮提供方（目前仅内置 `'shiki'`）                 |
+| `engine`            | `'oniguruma'`          | 正则引擎（`'oniguruma'` 或 `'javascript'`）        |
+| `languages`         | `'auto'`               | 按需懒加载，或预加载指定语言列表                   |
+| `themes`            | `vitesse-light / dark` | Shiki 双主题名称，生成 `--shiki-dark*` 变量        |
+| `unknownLanguage`   | `'error'`              | 抛 `AMAMO_SHIKI_UNKNOWN_LANGUAGE` 或回退 `'plain'` |
+| `colorReplacements` | `{}`                   | 十六进制色值替换映射表                             |
 
-显式语言数组只是预加载这些语法，不会阻止之后按需加载其它语言。Shiki 在内存中复用语言加载；
-高亮结果保存在文档缓存记录内，不存在单独的磁盘高亮缓存。
+设 `highlight: false` 可关闭代码高亮。启用后会自动为 `<pre>` 写入 `language-<lang>` 与 `data-meta`，并开启 `@shikijs/transformers`：
 
-设置 `highlight: false` 可跳过代码块高亮。
+- Meta 语法：`{1,3-4}`（`line-highlighted`）与 `/target/`（`word-highlighted`）。
+- 注释指令：`// [!code highlight]`、`// [!code ++]` / `// [!code --]`（`line-diff-add` / `line-diff-remove`）、`// [!code focus]`（`line-focused`）、`// [!code error|warning|info]` 与 `// [!code word:...]`。
 
-## 媒体
+高亮后的 HAST 随文档缓存一并落盘，不维护独立的磁盘高亮缓存。
+
+## 媒体重写
 
 ```ts
 media: {
@@ -227,18 +349,14 @@ media: {
 }
 ```
 
-上表是默认属性映射。只要提供 `attributes`，就会替换整张默认表；请把仍需重写的标签全部列出。
+显式传入 `attributes` 会**整体替换**默认映射表，定制时请保留仍需处理的标签。设 `media: false` 可彻底禁用媒体重写。
 
-由 Markdown 元素产生的相对 URL 会从源文件解析并变成静态 import。绝对路径、fragment、
-协议相对 URL、data URL 和带 scheme 的 URL 会原样通过。手写的 MDX JSX（例如
-`<img src="./manual.png" />`）不会被重写。
+Markdown 语法生成的媒体元素（含 `<figure>` 内图片）中的相对路径会相对当前文档解析、校验不越出 `root`（越界报 `AMAMO_MEDIA_OUTSIDE_ROOT`），并重写为静态 ES 导入（`_amamoMedia0` 等）。以 `/`、`#`、`//`、`data:`、协议头开头的路径以及手写 JSX（如 `<img src="./manual.png" />`）均保持原样。
 
-| `missing` | 结果                                                                 |
-| --------- | -------------------------------------------------------------------- |
-| `'error'` | 拒绝这次全新编译。                                                   |
-| `'warn'`  | 保留原始 URL，并向 `record.diagnostics` 添加 `AMAMO_MEDIA_MISSING`。 |
+**缺失文件策略（`media.missing`）**：
 
-直接编译器和 Vite 适配器不会自动打印 warning。设置 `media: false` 可禁用重写。
+- `'error'`（默认）：中止编译并抛出 `AMAMO_MEDIA_MISSING`。
+- `'warn'`：保留原 URL 字符串、记录 `missingDependencies` 并发出 `AMAMO_MEDIA_MISSING` 警告。
 
 ## 派生字段
 
@@ -249,13 +367,12 @@ derived: {
 }
 ```
 
-`readingTime` 排除代码，把每个连续 ASCII 单词或每个中日韩字符计为一个单位。分钟数为
-`ceil(units / 300)`，并且最少一分钟。
+- `readingTime`：忽略代码块、行内代码与已剥离的缩写定义；每个连续 ASCII 词或每个中日韩汉字/假名/谚文计为 1 单元（`minutes = Math.max(1, Math.ceil(words / 300))`）。
+- `lastModified`：优先取该文件的最新 Git 提交时间（`%cI`），未跟踪或非 Git 仓库回退到文件系统 `mtime`。
 
-`lastModified` 优先使用文件最近一次 Git commit 的时间，取不到时回退到文件系统修改时间。启用
-的值会出现在 `record.derived` 中，也会成为编译模块的具名导出。
+启用的字段会同步出现在 `record.derived`、`collections.mjs` 与编译模块的具名导出中。
 
-## Manifest
+## 清单投影
 
 ```ts
 manifests: {
@@ -267,6 +384,7 @@ manifests: {
       key: 'key',
       title: 'title',
       publishedAt: { from: 'publishedAt', default: null },
+      cover: { from: 'cover', transform: 'mediaUrl' },
     },
   },
   server: {
@@ -274,41 +392,31 @@ manifests: {
     key: 'key',
     fields: {
       key: 'key',
-      tokenPresent: { from: 'accessToken', transform: 'exists' },
-      tokenFingerprint: { from: 'accessToken', transform: 'sha256' },
+      hasToken: { from: 'accessToken', transform: 'exists' },
+      tokenHash: { from: 'accessToken', transform: 'sha256' },
     },
   },
 }
 ```
 
-| 键            | 默认值   | 行为                                                       |
-| ------------- | -------- | ---------------------------------------------------------- |
-| `output`      | 必填     | 从 `root` 解析的 JSON 路径，与 `generatedDirectory` 无关。 |
-| `collections` | 全部集合 | 纳入这个 manifest 的集合名。                               |
-| `fields`      | 必填     | 输出字段到源投影的映射。                                   |
-| `sort`        | `[]`     | 有序的投影字段排序键；direction 默认 `asc`。               |
-| `key`         | 无       | 不设置时输出数组；设置后输出以这个投影字段为键的对象。     |
+| 键            | 默认值   | 用途                                        |
+| ------------- | -------- | ------------------------------------------- |
+| `output`      | 必填     | 相对 `root` 的 JSON 输出路径                |
+| `collections` | 全部集合 | 纳入该 manifest 的集合列表                  |
+| `fields`      | 必填     | 输出字段到源路径或投影对象的映射表          |
+| `sort`        | `[]`     | 排序键数组（`direction`: `'asc'`/`'desc'`） |
+| `key`         | 无       | 省略输出数组；指定投影字段名则输出键值对象  |
 
-配置 `key` 后，对应名称必须存在于投影记录中，并解析成唯一的 string、number 或 boolean。
-缺失、null、object、array 和重复值都会让构建失败。缺失或 null 的排序值在升降序中都保持最后，
-最终用文档 key 打破平局。
+配置 `key` 时，该字段在所有条目中必须唯一且为 `string`、`number` 或 `boolean`（否则报 `AMAMO_MANIFEST_DUPLICATE_KEY`）。缺失或 `null` 排序值始终排在末尾，并列时按文档 `key` 决胜。
 
-投影路径可以读取顶层 frontmatter，或以下保留值：
+`from` 支持读取顶层 frontmatter 字段或保留路径：`collection`、`file`、`key`、`locale`、`slug`、`frontmatter.<path>` 与 `derived.<path>`。
 
-- `collection`、`file`、`key`、`locale` 和 `slug`
-- `frontmatter.<path>`
-- `derived.<path>`
-
-字段值可以是路径字符串，也可以是 `{ from, transform?, default? }`。
-
-| Transform    | 结果                                                                     |
-| ------------ | ------------------------------------------------------------------------ |
-| 无           | 复制源值；不存在时使用 `default`，再不存在则为 `null`。                  |
-| `'exists'`   | 源值存在且非 null 时为 `true`。                                          |
-| `'sha256'`   | 字符串或 JSON 序列化值的小写 SHA-256 hex；缺失时使用 `default` 或 null。 |
-| `'mediaUrl'` | 绝对或外部 URL 原样通过；相对字符串映射为 root-relative URL。            |
-
-`mediaUrl` 只是路径投影，不会检查文件存在性，也不会创建静态 import。
+| `transform`  | 转换结果                                                 |
+| ------------ | -------------------------------------------------------- |
+| 无           | 复制源值；缺失时回退 `default` 或 `null`                 |
+| `'exists'`   | 布尔值：源字段存在且不为 `null`                          |
+| `'sha256'`   | 字符串或 JSON 值的小写 SHA-256 hex 摘要                  |
+| `'mediaUrl'` | 透传绝对/外部 URL；将相对路径映射为相对 `root` 的 `/...` |
 
 ## 缓存
 
@@ -318,31 +426,26 @@ cache: {
 }
 ```
 
-缓存键是 BLAKE3 digest，输入包括缓存格式、原生 crate 版本、OS、架构、目标模式、归一化配置
-和运行时包版本、源码路径和字节，以及已启用的 `lastModified` 值。补上缺失的媒体文件或删除已引用的文件后，
-下次编译会重新生成对应的模块。
+缓存键是对缓存版本、原生 crate 版本、操作系统、CPU 架构、目标模式、归一化配置、运行时包版本（`@amamo/mdx`、`shiki`）、文件路径、源字节及 `lastModified` 计算的 BLAKE3 摘要。引用或缺失的媒体文件发生变化时自动失效。
 
-小于 4 KiB 的缓存记录直接存为 JSON。对于 4 KiB 至 64 MiB 的记录，编译器会尝试 Zstd 压缩，
-并保留较小的结果。超过 64 MiB 的记录以原文保存，以限制读取压缩记录时分配的内存。
+- 小于 4 KiB：保存为纯 JSON。
+- 4 KiB 至 64 MiB：尝试 Zstd 压缩并保留更小体积。
+- 超过 64 MiB：保持未压缩以限制解压内存。
+- 损坏记录自动删除，触发 `AMAMO_CACHE_CORRUPT` 警告并重新编译。
+- 完整 `build()` 会清理未被任何文档引用的旧缓存。
 
-损坏记录会被删除并重新编译，同时产生 `AMAMO_CACHE_CORRUPT` warning。成功的完整构建会清理
-已经不再被发现内容引用的记录。
+设 `cache: false` 可关闭磁盘缓存（Vite 与直接 API 支持，**Next 适配器不支持**）。
 
-设置 `cache: false` 可关闭持久化记录。直接 API 和 Vite 仍可编译，但 Next loader 没有缓存
-文件就无法工作。
-
-## 生成产物
+## 生成目录
 
 ```ts
 generatedDirectory: '.amamo-mdx'
 ```
 
-编译器固定在这里写三个共享产物：
+编译器在该目录维护三个共享文件：
 
-- `collections.mjs`
-- `collections.d.mts`
-- `index.json`
+- `collections.mjs`：按确定性排序的集合数组（`{ derived, frontmatter, key, locale, slug, load }`）。
+- `collections.d.mts`：配套 TypeScript 声明，导入 `IStructuredData` 与 `ITocItem`。
+- `index.json`：供 Next loader 校验与读取缓存的版本 2 索引。
 
-缓存和 manifest 位置彼此独立。集合、缓存、生成目录和 manifest 的相对配置路径从 `root` 解析，
-而 Markdown 媒体路径从所在源文档解析。`root` 默认是 `process.cwd()`；已存在的 root 和集合
-目录会在归一化时 canonicalize。只要配置可能从其它工作目录加载，就应显式设置 `root`。
+已存在的 `root` 与 `collections.*.directory` 会在 `normalizeConfig` 中经 `realpathSync.native` 规范化。配置文件可能在不同工作目录下加载时，请显式指定 `root`（如 `import.meta.dirname`）。

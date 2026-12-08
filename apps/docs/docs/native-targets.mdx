@@ -1,11 +1,10 @@
 ---
-description: Supported platform packages, native loading errors, and runtime requirements.
+description: Prebuilt napi-rs platform packages, lazy native loading order, error codes, and Node.js requirements.
 ---
 
 # Native targets
 
-The published package loads one napi-rs binary selected from the current operating system,
-architecture, and Linux libc. No JavaScript or WASI implementation is bundled.
+`@amamo/mdx` ships precompiled `napi-rs` native addons for seven platform targets. There is no JavaScript or WASI fallback for MDX parsing, schema validation, math layout, or module generation.
 
 ## Supported targets
 
@@ -19,29 +18,27 @@ architecture, and Linux libc. No JavaScript or WASI implementation is bundled.
 | `x86_64-unknown-linux-musl`  | `@amamo/mdx-linux-x64-musl`   | Linux x64 musl    |
 | `x86_64-pc-windows-msvc`     | `@amamo/mdx-win32-x64-msvc`   | Windows x64       |
 
-## When the binding loads
+Linux `gnu` vs `musl` detection inspects `process.report.getReport().header.glibcVersionRuntime` at runtime.
 
-`createCompiler()` normalizes the config and may initialize Shiki without loading Rust. The matching
-native binary loads lazily on the first `build()` or `transform()`. Its platform package must have
-the exact same version as the root package.
+## Loading order and diagnostics
 
-| Top-level error            | Meaning                                                             |
-| -------------------------- | ------------------------------------------------------------------- |
-| `AMAMO_NATIVE_UNSUPPORTED` | The OS or CPU has no known target mapping.                          |
-| `AMAMO_NATIVE_UNAVAILABLE` | The target is known, but neither local nor packaged binding loaded. |
+`createCompiler()` normalizes configuration and may initialize Shiki without loading Rust. The native binary is loaded lazily by `native.cjs` on the first `build()`, `transform()`, or `remove()` call:
 
-A package version mismatch appears as `AMAMO_NATIVE_VERSION_MISMATCH` inside the
-`AMAMO_NATIVE_UNAVAILABLE` aggregate cause, not as the top-level loader error.
+1. Attempts to load a local development build (`./index.<target>.node`) when present.
+2. Falls back to the matching optional dependency `@amamo/mdx-<target>` and checks that its `package.json` version matches `@amamo/mdx` exactly.
 
-If installation succeeded on another machine, reinstall dependencies on the current target. Package
-manager caches are safe; a copied `node_modules` directory is not.
+| Error code                      | Cause                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `AMAMO_NATIVE_UNSUPPORTED`      | Current OS / CPU architecture has no target mapping.                                                                     |
+| `AMAMO_NATIVE_UNAVAILABLE`      | Target is mapped, but neither local nor published addon could load.                                                      |
+| `AMAMO_NATIVE_VERSION_MISMATCH` | Included in `AMAMO_NATIVE_UNAVAILABLE`'s `AggregateError` cause when platform package version differs from `@amamo/mdx`. |
+
+Always reinstall dependencies on the target OS/CPU/libc (for example, inside a Linux Docker image or CI runner) rather than copying `node_modules` from another machine.
 
 ## Node.js requirement
 
-The root and platform packages require Node.js 20.19 or newer.
+Both `@amamo/mdx` and all seven `@amamo/mdx-*` platform packages require **Node.js 20.19** or newer.
 
-## Shiki does not replace the native binding
+## Shiki engine vs native binding
 
-`highlight.engine` only changes how fenced code is highlighted. Choosing `javascript` does not
-provide a JavaScript fallback for MDX compilation; the application still needs one of the matching
-platform packages above. See [Configuration](/configuration/) for highlighting options.
+`highlight.engine` (`'oniguruma'` vs `'javascript'`) only controls Shiki's syntax highlighting regex engine. Selecting `javascript` does **not** remove the requirement for one of the native platform packages above. See [Configuration](/configuration/#highlighting) for highlighting options.
