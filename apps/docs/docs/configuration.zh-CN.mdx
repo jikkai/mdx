@@ -112,14 +112,14 @@ mdx: {
 
 未显式指定时，各项 GFM 子语法默认继承 `mdx.gfm`（默认 `true`）：
 
-| 选项                       | 默认值        | 用途                                     |
-| -------------------------- | ------------- | ---------------------------------------- |
-| `autolinkLiterals`         | `mdx.gfm`     | 自动将裸 URL 与邮箱转为链接              |
-| `footnotes`                | `mdx.gfm`     | `[^id]` 脚注与按文档隔离的脚注 ID        |
-| `strikethrough`            | `mdx.gfm`     | `~~删除线~~`（`<del>`）                  |
-| `singleTildeStrikethrough` | `!subscripts` | 是否允许单波浪线 `~文本~` 解析为 `<del>` |
-| `tables`                   | `mdx.gfm`     | GFM 管道表格（`<table>`）                |
-| `taskLists`                | `mdx.gfm`     | `- [ ]` 与 `- [x]` 任务复选列表          |
+| 选项                                                          | 默认值        | 用途                                     |
+| ------------------------------------------------------------- | ------------- | ---------------------------------------- |
+| [`autolinkLiterals`](/zh-CN/markdown-extensions/#gfm)         | `mdx.gfm`     | 自动将裸 URL 与邮箱转为链接              |
+| [`footnotes`](/zh-CN/markdown-extensions/#gfm)                | `mdx.gfm`     | `[^id]` 脚注与按文档隔离的脚注 ID        |
+| [`strikethrough`](/zh-CN/markdown-extensions/#gfm)            | `mdx.gfm`     | `~~删除线~~`（`<del>`）                  |
+| [`singleTildeStrikethrough`](/zh-CN/markdown-extensions/#gfm) | `!subscripts` | 是否允许单波浪线 `~文本~` 解析为 `<del>` |
+| [`tables`](/zh-CN/markdown-extensions/#gfm)                   | `mdx.gfm`     | GFM 管道表格（`<table>`）                |
+| [`taskLists`](/zh-CN/markdown-extensions/#gfm)                | `mdx.gfm`     | `- [ ]` 与 `- [x]` 任务复选列表          |
 
 <Callout title="下标与单波浪线删除线的互斥规则" variant="note">
   启用 `subscripts: true` 时，`singleTildeStrikethrough` 默认自动关闭，避免 `H~2~O` 与 `<del>`
@@ -130,37 +130,37 @@ mdx: {
 
 以下行内扩展默认全部关闭（`false`）：
 
-| 选项            | 默认值  | 用途                                                 |
-| --------------- | ------- | ---------------------------------------------------- |
-| `mark`          | `false` | `==高亮==` → `<mark>`                                |
-| `inserted`      | `false` | `++新增++` → `<ins>`                                 |
-| `superscripts`  | `false` | `x^2^` → `<sup>`                                     |
-| `subscripts`    | `false` | `H~2~O` → `<sub>`                                    |
-| `spoiler`       | `false` | `\|\|隐藏\|\|` 可聚焦剧透块                          |
-| `emphasisDots`  | `false` | `《《重点》》` CJK 着重号 / 傍点                     |
-| `ruby`          | `false` | `｜漢字《かんじ》` 行内注音（[参数](#ruby)）         |
-| `abbreviations` | `false` | `*[术语]: 说明` → `<abbr>`（[参数](#abbreviations)） |
-| `smartypants`   | `false` | 弯引号、破折号与省略号（[参数](#smartypants)）       |
+| 选项                                                         | 默认值  | 用途                                                 |
+| ------------------------------------------------------------ | ------- | ---------------------------------------------------- |
+| [`mark`](/zh-CN/markdown-extensions/#mark)                   | `false` | `==高亮==` → `<mark>`                                |
+| [`inserted`](/zh-CN/markdown-extensions/#inserted)           | `false` | `++新增++` → `<ins>`                                 |
+| [`superscripts`](/zh-CN/markdown-extensions/#superscripts)   | `false` | `x^2^` → `<sup>`                                     |
+| [`subscripts`](/zh-CN/markdown-extensions/#superscripts)     | `false` | `H~2~O` → `<sub>`                                    |
+| [`spoiler`](/zh-CN/markdown-extensions/#spoiler)             | `false` | `\|\|隐藏\|\|` 可聚焦剧透块                          |
+| [`emphasisDots`](/zh-CN/markdown-extensions/#emphasisdots)   | `false` | `《《重点》》` CJK 着重号 / 傍点                     |
+| [`ruby`](/zh-CN/markdown-extensions/#ruby)                   | `false` | `｜漢字《かんじ》` 行内注音（[参数](#ruby)）         |
+| [`abbreviations`](/zh-CN/markdown-extensions/#abbreviations) | `false` | `*[术语]: 说明` → `<abbr>`（[参数](#abbreviations)） |
+| [`smartypants`](/zh-CN/markdown-extensions/#smartypants)     | `false` | 弯引号、破折号与省略号（[参数](#smartypants)）       |
 
 ### 块级扩展
 
 以下块级扩展默认全部关闭（`false`）：
 
-| 选项              | 默认值  | 用途                                                      |
-| ----------------- | ------- | --------------------------------------------------------- |
-| `alerts`          | `false` | 全大写 `> [!NOTE]` 与折叠提示框（[参数](#alerts)）        |
-| `containers`      | `false` | 围栏容器 `:::name` 与 `:::details`（[参数](#containers)） |
-| `definitionLists` | `false` | `词条` + `: 定义` 定义列表（`<dl>`）                      |
-| `figures`         | `false` | 独立图片自动包裹 `<figure>`（[参数](#figures)）           |
+| 选项                                                             | 默认值  | 用途                                                      |
+| ---------------------------------------------------------------- | ------- | --------------------------------------------------------- |
+| [`alerts`](/zh-CN/markdown-extensions/#alerts)                   | `false` | 全大写 `> [!NOTE]` 与折叠提示框（[参数](#alerts)）        |
+| [`containers`](/zh-CN/markdown-extensions/#containers)           | `false` | 围栏容器 `:::name` 与 `:::details`（[参数](#containers)） |
+| [`definitionLists`](/zh-CN/markdown-extensions/#definitionlists) | `false` | `词条` + `: 定义` 定义列表（`<dl>`）                      |
+| [`figures`](/zh-CN/markdown-extensions/#figures)                 | `false` | 独立图片自动包裹 `<figure>`（[参数](#figures)）           |
 
 ### 链接与标题
 
-| 选项               | 默认值  | 用途                                                                   |
-| ------------------ | ------- | ---------------------------------------------------------------------- |
-| `headingIds`       | `false` | 标题 ID、`[#custom-id]` 与 `toc`（开启 `autolinkHeadings` 时自动启用） |
-| `autolinkHeadings` | `false` | 为标题注入 `#id` 锚点链接（[参数](#autolinkheadings)）                 |
-| `externalLinks`    | `false` | 为外链自动附加 `target` 与 `rel`（[参数](#externallinks)）             |
-| `wikiLinks`        | `false` | `[[slug\|别名#章节]]` 双向链接（[参数](#wikilinks)）                   |
+| 选项                                                               | 默认值  | 用途                                                                   |
+| ------------------------------------------------------------------ | ------- | ---------------------------------------------------------------------- |
+| [`headingIds`](/zh-CN/markdown-extensions/#headingids)             | `false` | 标题 ID、`[#custom-id]` 与 `toc`（开启 `autolinkHeadings` 时自动启用） |
+| [`autolinkHeadings`](/zh-CN/markdown-extensions/#autolinkheadings) | `false` | 为标题注入 `#id` 锚点链接（[参数](#autolinkheadings)）                 |
+| [`externalLinks`](/zh-CN/markdown-extensions/#externallinks)       | `false` | 为外链自动附加 `target` 与 `rel`（[参数](#externallinks)）             |
+| [`wikiLinks`](/zh-CN/markdown-extensions/#wikilinks)               | `false` | `[[slug\|别名#章节]]` 双向链接（[参数](#wikilinks)）                   |
 
 ### 可配置扩展的详细参数
 

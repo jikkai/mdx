@@ -86,11 +86,13 @@ Enable with `mdx.extensions.mark: true`.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <mark>
-      important <strong>bold</strong> text
-    </mark>
-  </p>
+  {
+    <p>
+      <mark>
+        important <strong>bold</strong> text
+      </mark>
+    </p>
+  }
 </LivePreview>
 
 - Requires exact double `==` delimiters (`===` is ignored) with non-whitespace inner edges.
@@ -105,11 +107,13 @@ Enable with `mdx.extensions.inserted: true`.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <ins>
-      newly added <strong>clause</strong>
-    </ins>
-  </p>
+  {
+    <p>
+      <ins>
+        newly added <strong>clause</strong>
+      </ins>
+    </p>
+  }
 </LivePreview>
 
 - Requires exact double `++` delimiters with non-whitespace inner edges.
@@ -125,13 +129,15 @@ Water is H~2~O, area is x^2^, nested 2^x~i~^, escaped space x^a\ b^.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    Water is H<sub>2</sub>O, area is x<sup>2</sup>, nested 2
-    <sup>
-      x<sub>i</sub>
-    </sup>
-    , escaped space x<sup>a b</sup>.
-  </p>
+  {
+    <p>
+      Water is H<sub>2</sub>O, area is x<sup>2</sup>, nested 2
+      <sup>
+        x<sub>i</sub>
+      </sup>
+      , escaped space x<sup>a b</sup>.
+    </p>
+  }
 </LivePreview>
 
 - Matches single `^` or `~` delimiters (`^^` and `~~` are ignored even when `strikethrough` is off).
@@ -147,11 +153,13 @@ Enable with `mdx.extensions.spoiler: true`.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
-      hidden <strong>spoiler</strong> with <mark>mark</mark>
-    </span>
-  </p>
+  {
+    <p>
+      <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+        hidden <strong>spoiler</strong> with <mark>mark</mark>
+      </span>
+    </p>
+  }
 </LivePreview>
 
 Hover over or focus the concealed text to reveal it.
@@ -168,21 +176,23 @@ Enable with `mdx.extensions.emphasisDots: true`.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    ここは
-    <span className="amamo-emphasis-dots" data-emphasis-dots="">
-      重点
-    </span>
-    であり、
-    <ruby lang="ja">
-      華燭<rt>かしょく</rt>
-    </ruby>
-    と
-    <span className="amamo-emphasis-dots" data-emphasis-dots="">
-      <strong>太字</strong>
-    </span>
-    も共存できます。
-  </p>
+  {
+    <p>
+      ここは
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        重点
+      </span>
+      であり、
+      <ruby lang="ja">
+        華燭<rt>かしょく</rt>
+      </ruby>
+      と
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        <strong>太字</strong>
+      </span>
+      も共存できます。
+    </p>
+  }
 </LivePreview>
 
 - Matches single-line paired `《《...》》` whose inner content contains neither `《` nor `》`.
@@ -198,16 +208,18 @@ Enable with `mdx.extensions.ruby: true` or `{ lang: 'ja' }`.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <ruby lang="ja">
-      華燭<rt>かしょく</rt>
-    </ruby>
-    と**
-    <ruby lang="ja">
-      咳き上ぐ<rt>せきあぐ</rt>
-    </ruby>
-    **
-  </p>
+  {
+    <p>
+      <ruby lang="ja">
+        華燭<rt>かしょく</rt>
+      </ruby>
+      と**
+      <ruby lang="ja">
+        咳き上ぐ<rt>せきあぐ</rt>
+      </ruby>
+      **
+    </p>
+  }
 </LivePreview>
 
 - Converts Aozora-style `｜base《reading》` inside prose, emphasis, tables, and footnotes.
@@ -226,11 +238,13 @@ HTML and HTML5 are styled with CSS.
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <abbr title="HyperText Markup Language">HTML</abbr> and{' '}
-    <abbr title="HTML Version 5">HTML5</abbr> are styled with{' '}
-    <abbr title="Cascading Style Sheets">CSS</abbr>.
-  </p>
+  {
+    <p>
+      <abbr title="HyperText Markup Language">HTML</abbr> and{' '}
+      <abbr title="HTML Version 5">HTML5</abbr> are styled with{' '}
+      <abbr title="Cascading Style Sheets">CSS</abbr>.
+    </p>
+  }
 </LivePreview>
 
 - Definition lines (`*[TERM]: Expansion`) are stripped in MDAST before `readingTime` and `structuredData` are computed.
@@ -247,9 +261,11 @@ Enable with `smartypants: true` or `{ quotes: true, dashes: 'oldschool', ellipse
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
-  </p>
+  {
+    <p>
+      “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
+    </p>
+  }
 </LivePreview>
 
 - `quotes`: Straight `"` and `'` become curly quotes (`“` `”` `‘` `’`), handling contractions (`don't`), decades (`'90s`), possessives (`dogs'`), and cross-node emphasis (`"*nested*"`).
@@ -279,34 +295,38 @@ Enable with `alerts: true` or `{ types: [...], foldable: true }`.
 ```
 
 <LivePreview className="extension-preview">
-  <div className="amamo-alert amamo-alert-note" data-alert="note">
-    <p className="amamo-alert-title" data-alert-title="">
-      Note
-    </p>
-    <p>Useful information users should know even when skimming.</p>
-  </div>
-  <div className="amamo-alert amamo-alert-tip" data-alert="tip">
-    <p className="amamo-alert-title" data-alert-title="">
-      Custom <strong>Title</strong>
-    </p>
-    <p>Supports inline Markdown in the title and multiple blocks below.</p>
-  </div>
-  <details className="amamo-alert amamo-alert-warning" data-alert="warning">
-    <summary className="amamo-alert-title" data-alert-title="">
-      Collapsed by default
-    </summary>
-    <p>
-      Uses native <code>{'<details>'}</code> and <code>{'<summary>'}</code>.
-    </p>
-  </details>
-  <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
-    <summary className="amamo-alert-title" data-alert-title="">
-      Expanded by default
-    </summary>
-    <p>
-      Opens initially with the <code>open</code> attribute.
-    </p>
-  </details>
+  {
+    <>
+      <div className="amamo-alert amamo-alert-note" data-alert="note">
+        <p className="amamo-alert-title" data-alert-title="">
+          Note
+        </p>
+        <p>Useful information users should know even when skimming.</p>
+      </div>
+      <div className="amamo-alert amamo-alert-tip" data-alert="tip">
+        <p className="amamo-alert-title" data-alert-title="">
+          Custom <strong>Title</strong>
+        </p>
+        <p>Supports inline Markdown in the title and multiple blocks below.</p>
+      </div>
+      <details className="amamo-alert amamo-alert-warning" data-alert="warning">
+        <summary className="amamo-alert-title" data-alert-title="">
+          Collapsed by default
+        </summary>
+        <p>
+          Uses native <code>{'<details>'}</code> and <code>{'<summary>'}</code>.
+        </p>
+      </details>
+      <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
+        <summary className="amamo-alert-title" data-alert-title="">
+          Expanded by default
+        </summary>
+        <p>
+          Opens initially with the <code>open</code> attribute.
+        </p>
+      </details>
+    </>
+  }
 </LivePreview>
 
 - **Strictly case-sensitive**: Markers must be uppercase (`[!NOTE]`); `[!note]` and `[!Note]` stay standard `<blockquote>` blocks.
@@ -344,18 +364,20 @@ Use more colons on outer fences to nest arbitrarily deep.
 ```
 
 <LivePreview className="extension-preview">
-  <div className="amamo-container amamo-container-note" data-container="note">
-    <p className="amamo-container-title" data-container-title="">
-      Optional <strong>Title</strong>
-    </p>
-    <p>Supports lists, alerts, definition lists, code blocks, and JSX.</p>
-    <details className="amamo-container amamo-container-details" data-container="details">
-      <summary className="amamo-container-title" data-container-title="">
-        Nested expandable section
-      </summary>
-      <p>Use more colons on outer fences to nest arbitrarily deep.</p>
-    </details>
-  </div>
+  {
+    <div className="amamo-container amamo-container-note" data-container="note">
+      <p className="amamo-container-title" data-container-title="">
+        Optional <strong>Title</strong>
+      </p>
+      <p>Supports lists, alerts, definition lists, code blocks, and JSX.</p>
+      <details className="amamo-container amamo-container-details" data-container="details">
+        <summary className="amamo-container-title" data-container-title="">
+          Nested expandable section
+        </summary>
+        <p>Use more colons on outer fences to nest arbitrarily deep.</p>
+      </details>
+    </div>
+  }
 </LivePreview>
 
 - Opening fence: `N >= 3` colons + optional space + container name + optional rich-text title.
@@ -381,20 +403,24 @@ Loose Term
 ```
 
 <LivePreview className="extension-preview">
-  <dl>
-    <div>
-      <dt>Term A</dt>
-      <dt>Term B</dt>
-      <dd>First definition Indented continuation line</dd>
-      <dd>Second definition</dd>
-    </div>
-  </dl>
-  <dl>
-    <div>
-      <dt>Loose Term</dt>
-      <dd>Loose definition</dd>
-    </div>
-  </dl>
+  {
+    <>
+      <dl>
+        <div>
+          <dt>Term A</dt>
+          <dt>Term B</dt>
+          <dd>First definition Indented continuation line</dd>
+          <dd>Second definition</dd>
+        </div>
+      </dl>
+      <dl>
+        <div>
+          <dt>Loose Term</dt>
+          <dd>Loose definition</dd>
+        </div>
+      </dl>
+    </>
+  }
 </LivePreview>
 
 - Output: `<dl><div><dt>Term A</dt><dt>Term B</dt><dd>First definition ...</dd><dd>Second definition</dd></div></dl>`.
@@ -409,12 +435,14 @@ Enable with `figures: true` or `{ caption: 'title-or-alt' | 'title' | 'alt' }`.
 ```
 
 <LivePreview className="extension-preview">
-  <figure>
-    <a href={sineWave}>
-      <img src={sineWave} alt="A sine wave from zero to two pi" />
-    </a>
-    <figcaption>One period of the sine function</figcaption>
-  </figure>
+  {
+    <figure>
+      <a href={sineWave}>
+        <img src={sineWave} alt="A sine wave from zero to two pi" />
+      </a>
+      <figcaption>One period of the sine function</figcaption>
+    </figure>
+  }
 </LivePreview>
 
 - Wraps paragraphs whose sole non-whitespace child is a Markdown `<img>` (or `<a><img /></a>`) when the configured caption is non-empty.
@@ -438,13 +466,17 @@ Enable with `mdx.extensions.headingIds: true` (auto-enabled with `autolinkHeadin
 ```
 
 <LivePreview className="extension-preview">
-  <h2 id="route">
-    Route <em>Planning</em>
-  </h2>
-  <h2 id="路线-规划">路线 规划</h2>
-  <p>
-    <a href="#route">Jump to Route Planning</a>
-  </p>
+  {
+    <>
+      <h2 id="route">
+        Route <em>Planning</em>
+      </h2>
+      <h2 id="路线-规划">路线 规划</h2>
+      <p>
+        <a href="#route">Jump to Route Planning</a>
+      </p>
+    </>
+  }
 </LivePreview>
 
 - Derives GitHub-compatible lowercase Unicode slugs (`#route-planning`, `#路线-规划`), deduplicates with `-1`, `-2`, ..., and strips trailing `[#custom-id]` overrides.
@@ -459,39 +491,46 @@ Enable with `autolinkHeadings: true` or `{ behavior: 'append' | 'prepend' | 'wra
 ```
 
 <LivePreview className="extension-preview">
-  <div className="anchor-examples">
-    <div>
-      <code>append</code>
-      <h3 id="append-example">
-        Field notes
-        <a href="#append-example" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
-          #
-        </a>
-      </h3>
-    </div>
-    <div>
-      <code>prepend</code>
-      <h3 id="prepend-example">
-        <a
-          href="#prepend-example"
-          className="amamo-heading-anchor"
-          aria-hidden="true"
-          tabIndex={-1}
-        >
-          #
-        </a>
-        Field notes
-      </h3>
-    </div>
-    <div>
-      <code>wrap</code>
-      <h3 id="wrap-example">
-        <a href="#wrap-example" className="amamo-heading-anchor">
+  {
+    <div className="anchor-examples">
+      <div>
+        <code>append</code>
+        <h3 id="append-example">
           Field notes
-        </a>
-      </h3>
+          <a
+            href="#append-example"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+        </h3>
+      </div>
+      <div>
+        <code>prepend</code>
+        <h3 id="prepend-example">
+          <a
+            href="#prepend-example"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+          Field notes
+        </h3>
+      </div>
+      <div>
+        <code>wrap</code>
+        <h3 id="wrap-example">
+          <a href="#wrap-example" className="amamo-heading-anchor">
+            Field notes
+          </a>
+        </h3>
+      </div>
     </div>
-  </div>
+  }
 </LivePreview>
 
 - `append` (default): appends `<a href="#route" class="amamo-heading-anchor" aria-hidden="true" tabindex="-1">#</a>`.
@@ -508,11 +547,13 @@ Enable with `externalLinks: true` or `{ protocols: ['http', 'https'], rel: ['noo
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
-      CommonMark
-    </a>
-  </p>
+  {
+    <p>
+      <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
+        CommonMark
+      </a>
+    </p>
+  }
 </LivePreview>
 
 - Targets Markdown links matching `protocols` or protocol-relative `//` URLs.
@@ -527,17 +568,19 @@ See [[Getting Started|the **setup guide**]] and [[#route|route planning]].
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    See{' '}
-    <a href="../getting-started/" data-wikilink="Getting Started">
-      the <strong>setup guide</strong>
-    </a>{' '}
-    and{' '}
-    <a href="#route" data-wikilink="#route">
-      route planning
-    </a>
-    .
-  </p>
+  {
+    <p>
+      See{' '}
+      <a href="../getting-started/" data-wikilink="Getting Started">
+        the <strong>setup guide</strong>
+      </a>{' '}
+      and{' '}
+      <a href="#route" data-wikilink="#route">
+        route planning
+      </a>
+      .
+    </p>
+  }
 </LivePreview>
 
 - Single-file deterministic resolution (`basePath` + slugified segments + `suffix` + `#slug(fragment)`), preserving per-file BLAKE3 caching and Vite HMR.
@@ -562,20 +605,24 @@ $$
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    The curve{' '}
-    <span className="formula-inline" role="math" aria-label="y=\sin x">
-      <img src={sine} alt="" />
-    </span>{' '}
-    repeats every{' '}
-    <span className="formula-inline" role="math" aria-label="2\pi">
-      <img src={period} alt="" />
-    </span>
-    .
-  </p>
-  <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
-    <img src={identity} alt="" />
-  </div>
+  {
+    <>
+      <p>
+        The curve{' '}
+        <span className="formula-inline" role="math" aria-label="y=\sin x">
+          <img src={sine} alt="" />
+        </span>{' '}
+        repeats every{' '}
+        <span className="formula-inline" role="math" aria-label="2\pi">
+          <img src={period} alt="" />
+        </span>
+        .
+      </p>
+      <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
+        <img src={identity} alt="" />
+      </div>
+    </>
+  }
 </LivePreview>
 
 ### `hardBreaks` Hard breaks
@@ -588,10 +635,12 @@ Northbound train
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    Platform 2<br />
-    Northbound train
-  </p>
+  {
+    <p>
+      Platform 2<br />
+      Northbound train
+    </p>
+  }
 </LivePreview>
 
 ---

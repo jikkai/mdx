@@ -113,14 +113,14 @@ See [Markdown extensions](/markdown-extensions/) for Markdown syntax examples, e
 
 Each GFM construct inherits `mdx.gfm` (`true` by default) unless overridden:
 
-| Option                     | Default       | Purpose                                            |
-| -------------------------- | ------------- | -------------------------------------------------- |
-| `autolinkLiterals`         | `mdx.gfm`     | Link bare URLs and email addresses                 |
-| `footnotes`                | `mdx.gfm`     | `[^id]` footnotes with per-document namespaced IDs |
-| `strikethrough`            | `mdx.gfm`     | `~~deleted~~` strikethrough (`<del>`)              |
-| `singleTildeStrikethrough` | `!subscripts` | Allow single `~text~` as `<del>`                   |
-| `tables`                   | `mdx.gfm`     | GFM pipe tables (`<table>`)                        |
-| `taskLists`                | `mdx.gfm`     | `- [ ]` and `- [x]` checkbox lists                 |
+| Option                                                  | Default       | Purpose                                            |
+| ------------------------------------------------------- | ------------- | -------------------------------------------------- |
+| [`autolinkLiterals`](/markdown-extensions/#gfm)         | `mdx.gfm`     | Link bare URLs and email addresses                 |
+| [`footnotes`](/markdown-extensions/#gfm)                | `mdx.gfm`     | `[^id]` footnotes with per-document namespaced IDs |
+| [`strikethrough`](/markdown-extensions/#gfm)            | `mdx.gfm`     | `~~deleted~~` strikethrough (`<del>`)              |
+| [`singleTildeStrikethrough`](/markdown-extensions/#gfm) | `!subscripts` | Allow single `~text~` as `<del>`                   |
+| [`tables`](/markdown-extensions/#gfm)                   | `mdx.gfm`     | GFM pipe tables (`<table>`)                        |
+| [`taskLists`](/markdown-extensions/#gfm)                | `mdx.gfm`     | `- [ ]` and `- [x]` checkbox lists                 |
 
 <Callout title="Subscripts and single-tilde strikethrough" variant="note">
   Enabling `subscripts: true` automatically sets `singleTildeStrikethrough` to `false` so `H~2~O`
@@ -131,37 +131,37 @@ Each GFM construct inherits `mdx.gfm` (`true` by default) unless overridden:
 
 All inline extensions default to `false`:
 
-| Option          | Default | Purpose                                                      |
-| --------------- | ------- | ------------------------------------------------------------ |
-| `mark`          | `false` | `==highlight==` → `<mark>`                                   |
-| `inserted`      | `false` | `++added++` → `<ins>`                                        |
-| `superscripts`  | `false` | `x^2^` → `<sup>`                                             |
-| `subscripts`    | `false` | `H~2~O` → `<sub>`                                            |
-| `spoiler`       | `false` | `\|\|hidden\|\|` focusable redacted span                     |
-| `emphasisDots`  | `false` | `《《重点》》` CJK emphasis dots                             |
-| `ruby`          | `false` | `｜漢字《かんじ》` ruby annotations ([options](#ruby))       |
-| `abbreviations` | `false` | `*[TERM]: Expansion` → `<abbr>` ([options](#abbreviations))  |
-| `smartypants`   | `false` | Curly quotes, dashes, and ellipses ([options](#smartypants)) |
+| Option                                                 | Default | Purpose                                                      |
+| ------------------------------------------------------ | ------- | ------------------------------------------------------------ |
+| [`mark`](/markdown-extensions/#mark)                   | `false` | `==highlight==` → `<mark>`                                   |
+| [`inserted`](/markdown-extensions/#inserted)           | `false` | `++added++` → `<ins>`                                        |
+| [`superscripts`](/markdown-extensions/#superscripts)   | `false` | `x^2^` → `<sup>`                                             |
+| [`subscripts`](/markdown-extensions/#superscripts)     | `false` | `H~2~O` → `<sub>`                                            |
+| [`spoiler`](/markdown-extensions/#spoiler)             | `false` | `\|\|hidden\|\|` focusable redacted span                     |
+| [`emphasisDots`](/markdown-extensions/#emphasisdots)   | `false` | `《《重点》》` CJK emphasis dots                             |
+| [`ruby`](/markdown-extensions/#ruby)                   | `false` | `｜漢字《かんじ》` ruby annotations ([options](#ruby))       |
+| [`abbreviations`](/markdown-extensions/#abbreviations) | `false` | `*[TERM]: Expansion` → `<abbr>` ([options](#abbreviations))  |
+| [`smartypants`](/markdown-extensions/#smartypants)     | `false` | Curly quotes, dashes, and ellipses ([options](#smartypants)) |
 
 ### Block extensions
 
 All block extensions default to `false`:
 
-| Option            | Default | Purpose                                                         |
-| ----------------- | ------- | --------------------------------------------------------------- |
-| `alerts`          | `false` | Uppercase `> [!NOTE]` & foldable callouts ([options](#alerts))  |
-| `containers`      | `false` | Fenced `:::name` & `:::details` blocks ([options](#containers)) |
-| `definitionLists` | `false` | `Term` + `: Definition` description lists (`<dl>`)              |
-| `figures`         | `false` | Wrap standalone images in `<figure>` ([options](#figures))      |
+| Option                                                     | Default | Purpose                                                         |
+| ---------------------------------------------------------- | ------- | --------------------------------------------------------------- |
+| [`alerts`](/markdown-extensions/#alerts)                   | `false` | Uppercase `> [!NOTE]` & foldable callouts ([options](#alerts))  |
+| [`containers`](/markdown-extensions/#containers)           | `false` | Fenced `:::name` & `:::details` blocks ([options](#containers)) |
+| [`definitionLists`](/markdown-extensions/#definitionlists) | `false` | `Term` + `: Definition` description lists (`<dl>`)              |
+| [`figures`](/markdown-extensions/#figures)                 | `false` | Wrap standalone images in `<figure>` ([options](#figures))      |
 
 ### Links & headings
 
-| Option             | Default | Purpose                                                                    |
-| ------------------ | ------- | -------------------------------------------------------------------------- |
-| `headingIds`       | `false` | Heading slugs, `[#custom-id]`, and `toc` (auto-on with `autolinkHeadings`) |
-| `autolinkHeadings` | `false` | Inject `#id` anchors into headings ([options](#autolinkheadings))          |
-| `externalLinks`    | `false` | Add `target` and `rel` to external links ([options](#externallinks))       |
-| `wikiLinks`        | `false` | `[[slug\|alias#heading]]` links ([options](#wikilinks))                    |
+| Option                                                       | Default | Purpose                                                                    |
+| ------------------------------------------------------------ | ------- | -------------------------------------------------------------------------- |
+| [`headingIds`](/markdown-extensions/#headingids)             | `false` | Heading slugs, `[#custom-id]`, and `toc` (auto-on with `autolinkHeadings`) |
+| [`autolinkHeadings`](/markdown-extensions/#autolinkheadings) | `false` | Inject `#id` anchors into headings ([options](#autolinkheadings))          |
+| [`externalLinks`](/markdown-extensions/#externallinks)       | `false` | Add `target` and `rel` to external links ([options](#externallinks))       |
+| [`wikiLinks`](/markdown-extensions/#wikilinks)               | `false` | `[[slug\|alias#heading]]` links ([options](#wikilinks))                    |
 
 ### Configurable extension options
 

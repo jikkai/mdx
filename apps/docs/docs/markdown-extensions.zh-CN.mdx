@@ -15,7 +15,7 @@ import identity from './assets/identity.svg'
 
 ---
 
-## GFM 细粒度开关
+## GFM 细粒度开关 [#gfm]
 
 当 `mdx.gfm` 为 `true`（默认值）时，五项 GFM 子语法默认开启，也可以分别覆盖：
 
@@ -86,11 +86,13 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <mark>
-      重要且包含 <strong>加粗</strong> 的高亮
-    </mark>
-  </p>
+  {
+    <p>
+      <mark>
+        重要且包含 <strong>加粗</strong> 的高亮
+      </mark>
+    </p>
+  }
 </LivePreview>
 
 - 仅匹配精确的 2 个 `=`（`===` 忽略），起止内侧不能紧邻空白。
@@ -105,11 +107,13 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <ins>
-      新增的 <strong>修订</strong> 内容
-    </ins>
-  </p>
+  {
+    <p>
+      <ins>
+        新增的 <strong>修订</strong> 内容
+      </ins>
+    </p>
+  }
 </LivePreview>
 
 - 仅匹配精确的 2 个 `+`，起止内侧不能紧邻空白。
@@ -125,13 +129,15 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    水分子 H<sub>2</sub>O，面积 x<sup>2</sup>，嵌套 2
-    <sup>
-      x<sub>i</sub>
-    </sup>
-    ，含转义空格 x<sup>a b</sup>。
-  </p>
+  {
+    <p>
+      水分子 H<sub>2</sub>O，面积 x<sup>2</sup>，嵌套 2
+      <sup>
+        x<sub>i</sub>
+      </sup>
+      ，含转义空格 x<sup>a b</sup>。
+    </p>
+  }
 </LivePreview>
 
 - 匹配单个 `^` 或 `~`（即使关闭删除线，也会忽略连续两个及以上的 `~~`）。
@@ -147,11 +153,13 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
-      隐藏的 <strong>剧透</strong> 与 <mark>标记</mark>
-    </span>
-  </p>
+  {
+    <p>
+      <span className="amamo-spoiler" data-spoiler="" tabIndex={0}>
+        隐藏的 <strong>剧透</strong> 与 <mark>标记</mark>
+      </span>
+    </p>
+  }
 </LivePreview>
 
 将指针移到黑幕上，或用 Tab 键聚焦，即可查看文字。
@@ -168,21 +176,23 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    ここは
-    <span className="amamo-emphasis-dots" data-emphasis-dots="">
-      重点
-    </span>
-    であり、
-    <ruby lang="ja">
-      華燭<rt>かしょく</rt>
-    </ruby>
-    と
-    <span className="amamo-emphasis-dots" data-emphasis-dots="">
-      <strong>太字</strong>
-    </span>
-    も共存できます。
-  </p>
+  {
+    <p>
+      ここは
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        重点
+      </span>
+      であり、
+      <ruby lang="ja">
+        華燭<rt>かしょく</rt>
+      </ruby>
+      と
+      <span className="amamo-emphasis-dots" data-emphasis-dots="">
+        <strong>太字</strong>
+      </span>
+      も共存できます。
+    </p>
+  }
 </LivePreview>
 
 - 匹配同一行内成对的 `《《...》》`，且内部不得包含 `《` 或 `》`。
@@ -198,16 +208,18 @@ mdx: {
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <ruby lang="ja">
-      華燭<rt>かしょく</rt>
-    </ruby>
-    与**
-    <ruby lang="ja">
-      咳き上ぐ<rt>せきあぐ</rt>
-    </ruby>
-    **
-  </p>
+  {
+    <p>
+      <ruby lang="ja">
+        華燭<rt>かしょく</rt>
+      </ruby>
+      与**
+      <ruby lang="ja">
+        咳き上ぐ<rt>せきあぐ</rt>
+      </ruby>
+      **
+    </p>
+  }
 </LivePreview>
 
 - 支持青空文库风格的 `｜基底《注音》`，在正文、加粗、表格单元格与脚注中均可生效。
@@ -226,10 +238,13 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <abbr title="HyperText Markup Language">HTML</abbr> 和 <abbr title="HTML Version 5">HTML5</abbr>{' '}
-    配合 <abbr title="Cascading Style Sheets">CSS</abbr> 使用。
-  </p>
+  {
+    <p>
+      <abbr title="HyperText Markup Language">HTML</abbr> 和{' '}
+      <abbr title="HTML Version 5">HTML5</abbr> 配合 <abbr title="Cascading Style Sheets">CSS</abbr>{' '}
+      使用。
+    </p>
+  }
 </LivePreview>
 
 - 定义行 `*[术语]: 说明` 在 MDAST 阶段提取并剥离，不进入 `readingTime` 统计或 `structuredData` 检索内容。
@@ -246,9 +261,11 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
-  </p>
+  {
+    <p>
+      “Hello,” she said – in the ’90s — don’t stop… “<em>nested</em>”!
+    </p>
+  }
 </LivePreview>
 
 - `quotes`：直引号 `"` / `'` 转为弯引号 `“` `”` `‘` `’`，正确识别缩写撇号（`don't`）、年代（`'90s`）、所有格（`dogs'`）与跨节点引号（`"*nested*"`）。
@@ -278,34 +295,38 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <div className="amamo-alert amamo-alert-note" data-alert="note">
-    <p className="amamo-alert-title" data-alert-title="">
-      Note
-    </p>
-    <p>浏览时也应注意的补充信息。</p>
-  </div>
-  <div className="amamo-alert amamo-alert-tip" data-alert="tip">
-    <p className="amamo-alert-title" data-alert-title="">
-      自定义 <strong>标题</strong>
-    </p>
-    <p>标题支持内联格式，正文支持多段内容。</p>
-  </div>
-  <details className="amamo-alert amamo-alert-warning" data-alert="warning">
-    <summary className="amamo-alert-title" data-alert-title="">
-      默认折叠
-    </summary>
-    <p>
-      编译为原生 <code>{'<details>'}</code> 与 <code>{'<summary>'}</code>。
-    </p>
-  </details>
-  <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
-    <summary className="amamo-alert-title" data-alert-title="">
-      默认展开
-    </summary>
-    <p>
-      附带 <code>open</code> 布尔属性。
-    </p>
-  </details>
+  {
+    <>
+      <div className="amamo-alert amamo-alert-note" data-alert="note">
+        <p className="amamo-alert-title" data-alert-title="">
+          Note
+        </p>
+        <p>浏览时也应注意的补充信息。</p>
+      </div>
+      <div className="amamo-alert amamo-alert-tip" data-alert="tip">
+        <p className="amamo-alert-title" data-alert-title="">
+          自定义 <strong>标题</strong>
+        </p>
+        <p>标题支持内联格式，正文支持多段内容。</p>
+      </div>
+      <details className="amamo-alert amamo-alert-warning" data-alert="warning">
+        <summary className="amamo-alert-title" data-alert-title="">
+          默认折叠
+        </summary>
+        <p>
+          编译为原生 <code>{'<details>'}</code> 与 <code>{'<summary>'}</code>。
+        </p>
+      </details>
+      <details className="amamo-alert amamo-alert-caution" data-alert="caution" open>
+        <summary className="amamo-alert-title" data-alert-title="">
+          默认展开
+        </summary>
+        <p>
+          附带 <code>open</code> 布尔属性。
+        </p>
+      </details>
+    </>
+  }
 </LivePreview>
 
 - **严格大小写敏感**：标记必须全大写（`[!NOTE]`）；`[!note]`、`[!Note]` 保留为普通 `<blockquote>`。
@@ -343,18 +364,20 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <div className="amamo-container amamo-container-note" data-container="note">
-    <p className="amamo-container-title" data-container-title="">
-      可选 <strong>标题</strong>
-    </p>
-    <p>容器内支持列表、Alert、定义列表、代码块与 JSX。</p>
-    <details className="amamo-container amamo-container-details" data-container="details">
-      <summary className="amamo-container-title" data-container-title="">
-        嵌套折叠块
-      </summary>
-      <p>外层使用更多冒号即可任意多层嵌套。</p>
-    </details>
-  </div>
+  {
+    <div className="amamo-container amamo-container-note" data-container="note">
+      <p className="amamo-container-title" data-container-title="">
+        可选 <strong>标题</strong>
+      </p>
+      <p>容器内支持列表、Alert、定义列表、代码块与 JSX。</p>
+      <details className="amamo-container amamo-container-details" data-container="details">
+        <summary className="amamo-container-title" data-container-title="">
+          嵌套折叠块
+        </summary>
+        <p>外层使用更多冒号即可任意多层嵌套。</p>
+      </details>
+    </div>
+  }
 </LivePreview>
 
 - 开始行：`N >= 3` 个冒号 + 可选空格 + 容器名 + 可选富文本标题。
@@ -380,20 +403,24 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <dl>
-    <div>
-      <dt>词条 A</dt>
-      <dt>词条 B</dt>
-      <dd>第一个定义 缩进续行保留在同一定义项内</dd>
-      <dd>第二个定义</dd>
-    </div>
-  </dl>
-  <dl>
-    <div>
-      <dt>松散词条</dt>
-      <dd>松散定义</dd>
-    </div>
-  </dl>
+  {
+    <>
+      <dl>
+        <div>
+          <dt>词条 A</dt>
+          <dt>词条 B</dt>
+          <dd>第一个定义 缩进续行保留在同一定义项内</dd>
+          <dd>第二个定义</dd>
+        </div>
+      </dl>
+      <dl>
+        <div>
+          <dt>松散词条</dt>
+          <dd>松散定义</dd>
+        </div>
+      </dl>
+    </>
+  }
 </LivePreview>
 
 - 输出：`<dl><div><dt>词条 A</dt><dt>词条 B</dt><dd>第一个定义 ...</dd><dd>第二个定义</dd></div></dl>`。
@@ -408,17 +435,19 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <figure>
-    <a href={sineWave}>
-      <img src={sineWave} alt="从零到 2π 的正弦曲线" />
-    </a>
-    <figcaption>正弦函数的一个周期</figcaption>
-  </figure>
+  {
+    <figure>
+      <a href={sineWave}>
+        <img src={sineWave} alt="从零到 2π 的正弦曲线" />
+      </a>
+      <figcaption>正弦函数的一个周期</figcaption>
+    </figure>
+  }
 </LivePreview>
 
 - 当段落唯一非空白子节点为 Markdown `<img>`（或包裹它的 `<a>`）且解析出的图注非空时，自动包裹为 `<figure>` + `<figcaption>`。
 - 无 `title`/`alt` 的装饰性图片（`![](...)`）及手写 JSX `<img />` 保持原样。
-- 执行于媒体重写之前，因此 `<figure>` 内的 `./photo.png` 仍能转为静态 ES 导入。
+- 执行于媒体重写之前，因此 `<figure>` 内的 `./assets/sine-wave.png` 仍能转为静态 ES 导入。
 
 ---
 
@@ -437,13 +466,17 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <h2 id="route">
-    Route <em>Planning</em>
-  </h2>
-  <h2 id="路线-规划">路线 规划</h2>
-  <p>
-    <a href="#route">跳转到路线规划</a>
-  </p>
+  {
+    <>
+      <h2 id="route">
+        Route <em>Planning</em>
+      </h2>
+      <h2 id="路线-规划">路线 规划</h2>
+      <p>
+        <a href="#route">跳转到路线规划</a>
+      </p>
+    </>
+  }
 </LivePreview>
 
 - 生成兼容 GitHub 的小写 Unicode slug（`#route-planning`、`#路线-规划`），重复标题自动追加 `-1`、`-2`，支持末尾 `[#custom-id]` 覆盖并剥离显示文本。
@@ -458,39 +491,46 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <div className="anchor-examples">
-    <div>
-      <code>append</code>
-      <h3 id="append-example">
-        观察笔记
-        <a href="#append-example" className="amamo-heading-anchor" aria-hidden="true" tabIndex={-1}>
-          #
-        </a>
-      </h3>
-    </div>
-    <div>
-      <code>prepend</code>
-      <h3 id="prepend-example">
-        <a
-          href="#prepend-example"
-          className="amamo-heading-anchor"
-          aria-hidden="true"
-          tabIndex={-1}
-        >
-          #
-        </a>
-        观察笔记
-      </h3>
-    </div>
-    <div>
-      <code>wrap</code>
-      <h3 id="wrap-example">
-        <a href="#wrap-example" className="amamo-heading-anchor">
+  {
+    <div className="anchor-examples">
+      <div>
+        <code>append</code>
+        <h3 id="append-example">
           观察笔记
-        </a>
-      </h3>
+          <a
+            href="#append-example"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+        </h3>
+      </div>
+      <div>
+        <code>prepend</code>
+        <h3 id="prepend-example">
+          <a
+            href="#prepend-example"
+            className="amamo-heading-anchor"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            #
+          </a>
+          观察笔记
+        </h3>
+      </div>
+      <div>
+        <code>wrap</code>
+        <h3 id="wrap-example">
+          <a href="#wrap-example" className="amamo-heading-anchor">
+            观察笔记
+          </a>
+        </h3>
+      </div>
     </div>
-  </div>
+  }
 </LivePreview>
 
 - `append`（默认）：在标题末尾追加 `<a href="#route" class="amamo-heading-anchor" aria-hidden="true" tabindex="-1">#</a>`。
@@ -507,11 +547,13 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
-      CommonMark
-    </a>
-  </p>
+  {
+    <p>
+      <a href="https://commonmark.org/" target="_blank" rel="noopener noreferrer">
+        CommonMark
+      </a>
+    </p>
+  }
 </LivePreview>
 
 - 匹配 `protocols` 与 `//` 协议相对链接。
@@ -526,17 +568,19 @@ HTML 和 HTML5 配合 CSS 使用。
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    参见{' '}
-    <a href="../getting-started/" data-wikilink="Getting Started">
-      <strong>入门</strong>指南
-    </a>{' '}
-    与{' '}
-    <a href="#route" data-wikilink="#route">
-      路线规划
-    </a>
-    。
-  </p>
+  {
+    <p>
+      参见{' '}
+      <a href="../getting-started/" data-wikilink="Getting Started">
+        <strong>入门</strong>指南
+      </a>{' '}
+      与{' '}
+      <a href="#route" data-wikilink="#route">
+        路线规划
+      </a>
+      。
+    </p>
+  }
 </LivePreview>
 
 - 纯单文件确定性路径映射（`basePath` + slug 化路径段 + `suffix` + `#slug(fragment)`），完整保持单文件 BLAKE3 缓存与 Vite HMR。
@@ -550,7 +594,7 @@ HTML 和 HTML5 配合 CSS 使用。
 
 ### `math` RaTeX 数学公式
 
-将行内 `$x$` 与块级 `$$...$$` 渲染为自包含 `<svg>`，包裹在 `.amamo-math-inline` / `.amamo-math-display` 中，附带 `role="math"`、`aria-label` 并通过 `currentColor` 继承文字颜色。
+配置 `mdx.math: {}` 启用。将行内 `$x$` 与块级 `$$...$$` 渲染为自包含 `<svg>`，包裹在 `.amamo-math-inline` / `.amamo-math-display` 中，附带 `role="math"`、`aria-label` 并通过 `currentColor` 继承文字颜色。
 
 ```text
 曲线 $y=\sin x$ 的周期是 $2\pi$。
@@ -561,25 +605,29 @@ $$
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    曲线{' '}
-    <span className="formula-inline" role="math" aria-label="y=\sin x">
-      <img src={sine} alt="" />
-    </span>{' '}
-    的周期是{' '}
-    <span className="formula-inline" role="math" aria-label="2\pi">
-      <img src={period} alt="" />
-    </span>
-    。
-  </p>
-  <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
-    <img src={identity} alt="" />
-  </div>
+  {
+    <>
+      <p>
+        曲线{' '}
+        <span className="formula-inline" role="math" aria-label="y=\sin x">
+          <img src={sine} alt="" />
+        </span>{' '}
+        的周期是{' '}
+        <span className="formula-inline" role="math" aria-label="2\pi">
+          <img src={period} alt="" />
+        </span>
+        。
+      </p>
+      <div className="formula-display" role="math" aria-label="\sin^2 x + \cos^2 x = 1">
+        <img src={identity} alt="" />
+      </div>
+    </>
+  }
 </LivePreview>
 
 ### `hardBreaks` 硬换行
 
-将文本节点内的单个换行转为 `<br>`，同时精确切分源位置以保证所有扩展的转义判定准确无误。
+配置 `mdx.hardBreaks: true` 启用。将文本节点内的单个换行转为 `<br>`，同时精确切分源位置以保证所有扩展的转义判定准确无误。
 
 ```text
 2 号站台
@@ -587,11 +635,13 @@ $$
 ```
 
 <LivePreview className="extension-preview">
-  <p>
-    2 号站台
-    <br />
-    北行列车
-  </p>
+  {
+    <p>
+      2 号站台
+      <br />
+      北行列车
+    </p>
+  }
 </LivePreview>
 
 ---
