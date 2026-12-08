@@ -210,14 +210,27 @@ napi-rs 的运行时胶水是 `@napi-rs/wasm-runtime`，其主入口提供：`WA
 
 ### 3.2 构建与验证成本
 
-当前 `release.yml` 用 5 类 runner（`macos-15`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`、`windows-2025`）跑 7 个 job，每个 job 都做一次真实 `require()` 加载测试，musl 额外用 `node:20-alpine` 容器验证（[release.yml](../../.github/workflows/release.yml)）。这段 CI 已经是"正确但昂贵"的形态：7 次全量 Rust 编译（含 `swc_core`，且 `lto = true`）。
+当前 `release.yml` 用 5 类 runner（`macos-15`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`、`windows-2025`）跑 7 个并行 job，每个 job 都做一次真实 `require()` 加载测试，musl 额外用容器验证（[release.yml](../../.github/workflows/release.yml)）。这段 CI 是"正确但昂贵"的形态：7 次全量 Rust 编译（含 `swc_core`，且 `lto = true`）。
 
-按 1.7 的矩阵，理论上可以压缩成：
+实测最近一次成功发布（run [48015112383](https://github.com/jikkai/mdx/actions/runs/48015112383)，2026-12-08，总时长约 14 分钟）：
 
-- `ubuntu-24.04`：x64-gnu、arm64-gnu（`--use-napi-cross`）、x64-musl、arm64-musl（`-x` + zig）、win32-x64-msvc（`-x` + cargo-xwin/clang）；
-- `macos-15`：darwin-arm64、darwin-x64（同机两 target，无需 flag）。
+| Job                                   | 总时长   | 其中 `napi build --release` |
+| ------------------------------------- | -------- | --------------------------- |
+| `build-native` darwin-arm64           | 415s     | 248s                        |
+| `build-native` darwin-x64             | 532s     | 316s                        |
+| `build-native` win32-x64-msvc         | 329s     | 211s                        |
+| `build-native` linux-\*               | 171–202s | 134–143s                    |
+| `publish`（含 `pnpm run check` 143s） | 279s     | —                           |
 
-代价：Windows 与 darwin 的"构建即加载"验证失去落点。折中做法是**编译用 2 个 runner，验证保留 1 个 windows runner + macOS 本机 + alpine 容器**（容器只能覆盖 musl，不能覆盖 glibc 下限）。
+前两次发布中 darwin-x64 为 637–722s、publish 为 312–333s、总时长 17–18 分钟。结论是：**关键路径 = 最慢的 build job + 串行的 publish 校验**；把 7 个 job 压到 2 个 runner 反而会把两个 macOS 构建串行化（约 250s + 316s），墙钟时间更差。因此优化方向不是"减少 runner"，而是：
+
+- **保留 7 个并行 job**，让每个 target 仍由能直接 `require()` 的原生 runner 构建和冒烟；
+- **不把跨 tag 缓存当方案**：GitHub Actions 缓存按 ref 隔离，tag 之间不可共享（[GitHub Docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)）。定时预热会持续消耗 CI；手动预热只是把同样的编译挪到另一次运行，总时间叠加、不减少总工作量，因此不做缓存预热。
+- **让 build job 免安装**：改为 `pnpm --package=@napi-rs/cli@3.11.1 dlx napi build ...`，不再执行 `pnpm install`，省掉安装与 pnpm store 缓存回写（macOS 上 `pnpm install` 加 post-cache 实测约 130–180s）；
+- **把 `pnpm run check` 从 publish 拆到独立 job**，与 build-native 并行，直接砍掉 publish 关键路径上的约 143s；
+- **publish job 只安装根包依赖**（`pnpm install --filter @amamo/mdx`），避免为 `apps/docs` 的 pagefind 等多平台二进制付出安装与缓存回写成本。
+
+交叉编译本身已验证可行（在 arm64 macOS 上 `--target x86_64-apple-darwin` 可产出 14 MB 的 release `.node`），但 arm64 的 Node 无法加载 x64 插件，必须额外准备 x64 Node/Rosetta 或独立的 Intel 冒烟 job；在 Intel 构建尚未成为不可接受的瓶颈前，保留原生 Intel job 更稳。
 
 ### 3.3 WASM 化的五个硬约束
 
@@ -249,13 +262,13 @@ napi-rs 的运行时胶水是 `@napi-rs/wasm-runtime`，其主入口提供：`WA
 
 评分：✅ 好 / ⚠️ 有代价 / ❌ 不适用。成本按"每发一版"的维护负担估。
 
-| 方案                                            | 构建成本                                           | 覆盖平台                             | 运行性能                          | 产物体积                                  | 主要风险                                                                                                                                                                     | 对本项目                      |
-| ----------------------------------------------- | -------------------------------------------------- | ------------------------------------ | --------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| **A. 保持 7 目标预编译矩阵**（现状）            | ⚠️ 7 次全量编译 / 5 类 runner                      | ✅ 全覆盖（含 musl）                 | ✅ native                         | ✅ 每平台只装 1 份                        | CI 时长与 runner 成本；glibc 下限依赖 runner 镜像                                                                                                                            | ✅ **基线，保留**             |
-| **B. 交叉编译，压缩到 2 个 runner**             | ✅ 2 台机器出 7 份                                 | ✅ 同 A                              | ✅ native                         | ✅ 同 A                                   | 三个 cross flag 均 experimental（[napi.rs](https://napi.rs/docs/cli/build)）；Windows/darwin 失去"构建即加载"验证                                                            | ✅ **推荐改造**               |
-| **C. macOS universal 二进制**                   | ⚠️ 仍需编两次，多一步 `lipo`                       | ✅ 仅 macOS                          | ✅ native                         | ❌ 双架构合体，单文件约 2×                | `napi universalize` 仅 macOS 可跑（[napi.rs](https://napi.rs/docs/cli/universalize)）；npm 已按 `cpu` 过滤，收益仅限非 npm 场景（Electron/独立分发）                         | ⚠️ 暂不做                     |
-| **D. 增加 WASM（`wasm32-wasip1-threads`）兜底** | ⚠️ 多一个构建目标 + emnapi 依赖 + 自写 loader 分支 | ✅ 理论上任意 OS/CPU（有 WASI 宿主） | ⚠️ 未知（unverified）             | ❌ 可能显著更大（含 runtime/worker 胶水） | 3.3 的 5 条约束；Node `node:wasi` 是 Stability 1；threads 目标依赖 legacy `wasi-threads`                                                                                     | ⚠️ **Phase 2，作为 fallback** |
-| **E. 纯 JS 回退**                               | ❌ 等于重写一遍编译器                              | ✅ 全覆盖                            | ❌ 慢一个量级（推断，unverified） | ✅ 小                                     | 行为一致性（23 个扩展、RaTeX SVG、SWC JSX、BLAKE3/Zstd 缓存）几乎不可能对齐；与产品定位（"no runtime MDX compiler shipped to browsers"）冲突（[README.md](../../README.md)） | ❌ **不做**                   |
+| 方案                                            | 构建成本                                           | 覆盖平台                             | 运行性能                          | 产物体积                                  | 主要风险                                                                                                                                                                     | 对本项目                        |
+| ----------------------------------------------- | -------------------------------------------------- | ------------------------------------ | --------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| **A. 保持 7 目标预编译矩阵**（现状）            | ⚠️ 7 次全量编译 / 5 类 runner                      | ✅ 全覆盖（含 musl）                 | ✅ native                         | ✅ 每平台只装 1 份                        | CI 时长与 runner 成本；glibc 下限依赖 runner 镜像                                                                                                                            | ✅ **基线，保留**               |
+| **B. 交叉编译，压缩到 2 个 runner**             | ⚠️ 2 台机器出 7 份，但 macOS 两架构会串行          | ✅ 同 A                              | ✅ native                         | ✅ 同 A                                   | 三个 cross flag 均 experimental（[napi.rs](https://napi.rs/docs/cli/build)）；强行合并会让 macOS 两个构建串行；arm64 主机无法直接 `require()` x64 产物，需额外冒烟 job       | ⚠️ **暂不采用**（实测并行更优） |
+| **C. macOS universal 二进制**                   | ⚠️ 仍需编两次，多一步 `lipo`                       | ✅ 仅 macOS                          | ✅ native                         | ❌ 双架构合体，单文件约 2×                | `napi universalize` 仅 macOS 可跑（[napi.rs](https://napi.rs/docs/cli/universalize)）；npm 已按 `cpu` 过滤，收益仅限非 npm 场景（Electron/独立分发）                         | ⚠️ 暂不做                       |
+| **D. 增加 WASM（`wasm32-wasip1-threads`）兜底** | ⚠️ 多一个构建目标 + emnapi 依赖 + 自写 loader 分支 | ✅ 理论上任意 OS/CPU（有 WASI 宿主） | ⚠️ 未知（unverified）             | ❌ 可能显著更大（含 runtime/worker 胶水） | 3.3 的 5 条约束；Node `node:wasi` 是 Stability 1；threads 目标依赖 legacy `wasi-threads`                                                                                     | ⚠️ **Phase 2，作为 fallback**   |
+| **E. 纯 JS 回退**                               | ❌ 等于重写一遍编译器                              | ✅ 全覆盖                            | ❌ 慢一个量级（推断，unverified） | ✅ 小                                     | 行为一致性（23 个扩展、RaTeX SVG、SWC JSX、BLAKE3/Zstd 缓存）几乎不可能对齐；与产品定位（"no runtime MDX compiler shipped to browsers"）冲突（[README.md](../../README.md)） | ❌ **不做**                     |
 
 ### 4.2 推荐路线（针对 `@amamo/mdx`）
 
@@ -264,13 +277,27 @@ napi-rs 的运行时胶水是 `@napi-rs/wasm-runtime`，其主入口提供：`WA
 1. `engines.node` 从 `>= 20.19` 上调到 `>= 22.13`（或直接 `>= 24`）。理由：Node 20 已 EOL（[nodejs.org](https://nodejs.org/en/about/previous-releases)），而 WASI 相关的 `finalizeBindings` 需要 24.4+（[nodejs.org: wasi](https://nodejs.org/api/wasi.html)）。这一步不改变任何二进制产物。
 2. 修正 `build:native` **未带 `--release`** 的问题（[package.json](../../package.json)），否则本地/CI 之外的产物体积参考值会失真（当前 46.5 MB 是 dev profile）。
 
-**Phase 1（推荐执行）：把 runner 从 5 压到 2，保留真机验证**
+**Phase 1（已落地）：保持 7 个并行 job，压缩关键路径**
 
-- `ubuntu-24.04`：`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 用 `--use-napi-cross`（glibc 2.17 下限，跨 arm64/x64 皆可）；`*-musl` 用 `-x` + zig；`x86_64-pc-windows-msvc` 用 `-x`（需 `clang`，接受 MS CRT/SDK 许可）。
-- `macos-15`：darwin arm64 + x64 双 target（官方 CI 就是 `macos-latest` 无 flag 出两架构，[napi.rs: Cross build](https://napi.rs/docs/cross-build)）。
-- 验证矩阵与编译矩阵解耦：`windows-2025` 只跑"下载产物 + `require()` + vitest 子集"，`ubuntu-24.04` 用 `node:24-alpine` 容器验 musl（现为 `node:20-alpine`，但 Node 20 已 EOL，[release.yml](../../.github/workflows/release.yml)）。
-- 用 `objdump -T ... | grep GLIBC_` 在发布前断言 glibc 符号上限（napi-rs 明确给出该检查方法，[napi.rs: Cross build](https://napi.rs/docs/cross-build)）。
-- 风险对冲：三个 cross flag 都是 experimental（[napi.rs: Build](https://napi.rs/docs/cli/build)），保留"native runner 一键回退"的能力（矩阵里留一个 `if:` 开关）。
+实测表明墙钟时间由"最慢的 build job + 串行校验"决定，因此不再追求减少 runner：
+
+- **build job 免安装**：不再执行 `pnpm install`，直接用 `pnpm --package=@napi-rs/cli@3.11.1 dlx napi build ...` 调用构建 CLI；同时去掉 `actions/setup-node` 的 pnpm 缓存，避免 macOS 上约 96–101s 的 store 回写。代价是每次下载约 11 MB 的 CLI 及其依赖。
+- **删除发布时重复的完整校验**：tag 指向的 commit 已经在 CI 跑过 `pnpm run check`，发布流程不再重跑一遍 format/lint/clippy/test/docs；发布只保留 build、artifact 结构校验、每个 target 的真实 `require()` 冒烟和 npm 打包检查。
+- **publish 不再重编原生**：`dist/` 与根 `native.d.ts` 都是构建产物、不在 git 中，publish 只运行 `build:ts`，并从任一平台 artifact 复制 `native.d.ts`，避免为了补齐这两个文件再跑一次 native 构建。
+- **缩小 publish 安装面**：`publish` 只需根包依赖，改为 `pnpm install --frozen-lockfile --filter @amamo/mdx --ignore-scripts`，避免为文档站安装 pagefind 等多平台二进制。
+- **musl 冒烟镜像**：`node:20-alpine` 改为 `node:24-alpine`，与当前 LTS 对齐。
+- **保留原生 x64 冒烟**：交叉编译 darwin-x64 已验证可行（arm64 主机产出 14 MB release `.node`），但 arm64 Node 无法加载 x64 插件；在没有 x64 Node/Rosetta 冒烟方案前，继续用 `macos-15-intel` 做真机构建 + 加载测试。
+- **可选兜底**：若 Intel runner 队列或构建再次成为瓶颈，再切换为"arm64 交叉编译 + 独立 Intel 冒烟 job"，并用 `objdump`/`otool` 断言目标架构与最低部署版本。
+
+预期关键路径：macOS/Windows/Linux 的 release 编译仍是 134–316s（并行），节省来自 build job 免安装（macOS 约 130–180s）和删掉重复的完整校验（约 143s 的 CI 时间）。墙钟下限约等于“最慢单个 target 的冷编译 + publish”，预计 7–8 分钟，需在下一次 tag 发布时复测。
+
+**剩余时间的第一性原理**：7 个 target 的依赖图必须各编译一次，并行后墙钟下限就是最慢那个 target 的编译时间（当前约 316s）；这不是流程浪费，而是原生构建的固有成本。要再往下只有三种真实手段：
+
+1. **更快的 runner**（更多 CPU 核，付费）；
+2. **跨版本复用已编译产物且不额外跑构建**（例如把上次发布的依赖产物作为 artifact 保存/下载，或使用外部共享缓存）——注意 GitHub Actions cache 按 ref 隔离，不能直接复用；
+3. **减少目标或依赖**（产品取舍，如去掉某个 target、裁剪依赖 feature）。
+
+没有“零成本”的编译加速技巧；定时预热或发布前手动预热只是把编译搬到另一次运行，总工作量不变。
 
 **Phase 2（可选，条件式）：WASM fallback**
 前置 spike（按顺序，任何一步失败就停）：
@@ -288,7 +315,7 @@ napi-rs 的运行时胶水是 `@napi-rs/wasm-runtime`，其主入口提供：`WA
 
 ### 4.3 一句话推荐
 
-> **主路径继续是"每平台一份预编译原生插件"，但把编译收敛到 2 个 runner、把验证留在目标 OS；WASM 只作为 Phase 2 的显式 fallback 进入，且必须以满足 3.3 的五个前提为先决条件；纯 JS 回退不进入路线图。**
+> **主路径继续是"每平台一份预编译原生插件"，保留 7 个并行 job，用免安装构建 + 并行校验压缩发布关键路径；WASM 只作为 Phase 2 的显式 fallback 进入，且必须以满足 3.3 的五个前提为先决条件；纯 JS 回退不进入路线图。**
 
 ---
 

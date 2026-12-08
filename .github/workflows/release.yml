@@ -68,7 +68,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.1
@@ -88,23 +87,27 @@ jobs:
         if: contains(matrix.target, 'musl')
         with:
           tool: cargo-zigbuild
-      - run: pnpm install --frozen-lockfile
       - name: Build native binding
         shell: bash
-        run: pnpm exec napi build --release --platform --no-js --dts native.d.ts --target ${{ matrix.target }} ${{ matrix.flags }}
+        # The native build only needs Cargo; invoking the pinned CLI keeps the
+        # workspace install (and its pnpm store cache write) out of this job.
+        run: pnpm --package=@napi-rs/cli@3.11.1 dlx napi build --release --platform --no-js --dts native.d.ts --target ${{ matrix.target }} ${{ matrix.flags }}
       - name: Load test native binding
         shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          if [[ '${{ matrix.platform }}' == *-musl ]]; then
-            docker run --rm -v "$PWD:/work" -w /work node:20-alpine node -e "require('./index.${{ matrix.platform }}.node')"
+          if [[ "$PLATFORM" == *-musl ]]; then
+            docker run --rm -v "$PWD:/work" -w /work node:24-alpine node -e "require('./index.$PLATFORM.node')"
           else
-            node -e "require('./index.${{ matrix.platform }}.node')"
+            node -e "require('./index.$PLATFORM.node')"
           fi
       - name: Stage native package
         shell: bash
         run: |
           mkdir -p release/${{ matrix.platform }}
           cp index.${{ matrix.platform }}.node release/${{ matrix.platform }}/
+          cp native.d.ts release/${{ matrix.platform }}/
           cp npm/${{ matrix.platform }}/package.json npm/${{ matrix.platform }}/README.md release/${{ matrix.platform }}/
       - uses: actions/upload-artifact@v7
         with:
@@ -133,12 +136,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.1
-      - run: pnpm install --frozen-lockfile
-      - name: Verify release source
-        run: pnpm run check
+      - run: pnpm install --frozen-lockfile --filter @amamo/mdx --ignore-scripts
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+      - name: Restore generated declarations
+        shell: bash
+        run: |
+          # dist/ and native.d.ts are build outputs, not checked in. Rebuild the
+          # TypeScript package and reuse the napi-generated declarations from any
+          # platform artifact instead of compiling the native addon again.
+          cp artifacts/darwin-arm64/native.d.ts native.d.ts
+          pnpm run build:ts
       - run: pnpm exec napi artifacts --output-dir artifacts --npm-dir npm
       - name: Verify release version and artifacts
         shell: bash

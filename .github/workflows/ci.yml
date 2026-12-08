@@ -26,7 +26,6 @@ jobs:
           components: clippy, rustfmt
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
-      - run: pnpm run build
       - run: pnpm exec next build fixtures/next --turbopack
       - run: pnpm exec next build fixtures/next --webpack
       - run: npm pack --dry-run --ignore-scripts
