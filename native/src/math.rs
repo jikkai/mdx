@@ -1,18 +1,98 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
-use std::io::{self, Write};
+use std::sync::{Arc, OnceLock, RwLock};
 
-use mdxjs::hast::{Element, Node, PropertyValue};
+use mdxjs::hast::{Element, MdxExpression, Node, PropertyValue};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
 use ratex_parser::{ParseNode, Parser};
 use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};
 use ratex_types::color::Color;
 use ratex_types::math_style::MathStyle;
-use serde_json::Value;
+use serde::ser::{
+    self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
+    SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
+};
 
 use crate::Diagnostic;
 use crate::config::NativeMathConfig;
+use crate::static_jsx::{CompiledStaticSubtree, compile_static_hast};
+
+const MAX_CACHED_FORMULAS: usize = 4096;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MathCacheKey {
+    display: bool,
+    macros_fingerprint: [u8; 32],
+    tex: String,
+}
+
+struct CachedMath {
+    compiled: OnceLock<Arc<CompiledStaticSubtree>>,
+    node: Node,
+}
+
+impl CachedMath {
+    fn new(node: Node) -> Self {
+        Self {
+            compiled: OnceLock::new(),
+            node,
+        }
+    }
+
+    fn compiled_subtree(&self) -> Arc<CompiledStaticSubtree> {
+        Arc::clone(
+            self.compiled
+                .get_or_init(|| Arc::new(compile_static_hast(&self.node))),
+        )
+    }
+}
+
+fn math_cache() -> &'static RwLock<HashMap<MathCacheKey, Arc<CachedMath>>> {
+    static CACHE: OnceLock<RwLock<HashMap<MathCacheKey, Arc<CachedMath>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Shared per-batch math context that lazily validates configured macros at most once per batch
+/// and computes a deterministic BLAKE3 fingerprint for the process-wide rendered SVG HAST cache.
+#[derive(Default)]
+pub(crate) struct MathBatchContext {
+    validated: OnceLock<Result<[u8; 32], MathError>>,
+}
+
+impl MathBatchContext {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn macros_fingerprint(&self, macros: &HashMap<String, String>) -> Result<[u8; 32], MathError> {
+        self.validated
+            .get_or_init(|| {
+                validate_macros(macros)?;
+                Ok(compute_macros_fingerprint(macros))
+            })
+            .clone()
+    }
+}
+
+fn compute_macros_fingerprint(macros: &HashMap<String, String>) -> [u8; 32] {
+    if macros.is_empty() {
+        return [0u8; 32];
+    }
+    let mut entries: Vec<(&str, &str)> = macros
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    let mut hasher = blake3::Hasher::new();
+    for (name, expansion) in entries {
+        hasher.update(name.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(expansion.as_bytes());
+        hasher.update(&[0]);
+    }
+    *hasher.finalize().as_bytes()
+}
 
 const MAX_TEX_BYTES: usize = 64 * 1024;
 const MAX_MACRO_BYTES: usize = 1024;
@@ -64,50 +144,124 @@ impl fmt::Display for MathError {
 
 impl Error for MathError {}
 
-pub(crate) fn replace_math(
+pub(crate) fn replace_math_with_context(
     tree: &mut Node,
     file: &str,
     config: &NativeMathConfig,
+    context: &MathBatchContext,
+    sentinel_prefix: &str,
+    static_subtrees: &mut Vec<Arc<CompiledStaticSubtree>>,
 ) -> Result<(), Vec<Diagnostic>> {
     if !config.enabled {
         return Ok(());
     }
+    replace_math_inner(
+        tree,
+        file,
+        config,
+        context,
+        sentinel_prefix,
+        static_subtrees,
+        false,
+    )
+}
 
+fn replace_math_inner(
+    tree: &mut Node,
+    file: &str,
+    config: &NativeMathConfig,
+    context: &MathBatchContext,
+    sentinel_prefix: &str,
+    static_subtrees: &mut Vec<Arc<CompiledStaticSubtree>>,
+    inside_heading: bool,
+) -> Result<(), Vec<Diagnostic>> {
     let source =
         math_source(tree).map(|(tex, display)| (tex.to_owned(), display, tree.position().cloned()));
     if let Some((tex, display, position)) = source {
-        let mut replacement = render_math(&tex, display, &config.macros).map_err(|error| {
-            vec![Diagnostic::error(
-                error.code(),
-                Some(file),
-                error.to_string(),
-            )]
-        })?;
-        replacement.position_set(position);
-        *tree = replacement;
+        let cached =
+            render_math_cached(&tex, display, &config.macros, context).map_err(|error| {
+                vec![Diagnostic::error(
+                    error.code(),
+                    Some(file),
+                    error.to_string(),
+                )]
+            })?;
+        if inside_heading {
+            let mut replacement = cached.node.clone();
+            replacement.position_set(position);
+            *tree = replacement;
+        } else {
+            let id = static_subtrees.len();
+            static_subtrees.push(cached.compiled_subtree());
+            *tree = Node::MdxExpression(MdxExpression {
+                value: format!("{sentinel_prefix}{id}__"),
+                position: None,
+                stops: Vec::new(),
+            });
+        }
         return Ok(());
     }
 
+    let child_inside_heading = inside_heading
+        || matches!(
+            tree,
+            Node::Element(element)
+                if matches!(
+                    element.tag_name.as_str(),
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                )
+        );
     if let Some(children) = tree.children_mut() {
         for child in children {
-            replace_math(child, file, config)?;
+            replace_math_inner(
+                child,
+                file,
+                config,
+                context,
+                sentinel_prefix,
+                static_subtrees,
+                child_inside_heading,
+            )?;
         }
     }
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn render_math(
     tex: &str,
     display: bool,
     macros: &HashMap<String, String>,
 ) -> Result<Node, MathError> {
+    let context = MathBatchContext::new();
+    render_math_cached(tex, display, macros, &context).map(|cached| cached.node.clone())
+}
+
+fn render_math_cached(
+    tex: &str,
+    display: bool,
+    macros: &HashMap<String, String>,
+    context: &MathBatchContext,
+) -> Result<Arc<CachedMath>, MathError> {
     if tex.len() > MAX_TEX_BYTES {
         return Err(MathError::Parse(format!(
             "formula exceeds the {MAX_TEX_BYTES}-byte limit"
         )));
     }
     reject_mutating_commands(tex)?;
-    validate_macros(macros)?;
+    let macros_fingerprint = context.macros_fingerprint(macros)?;
+
+    let cache_key = MathCacheKey {
+        display,
+        macros_fingerprint,
+        tex: tex.to_owned(),
+    };
+    if let Ok(cache) = math_cache().read()
+        && let Some(cached) = cache.get(&cache_key)
+    {
+        return Ok(Arc::clone(cached));
+    }
+
     validate_expanded_tokens(tex, macros)?;
 
     let mut parser = parser_with_macros(tex, macros);
@@ -175,7 +329,7 @@ pub(crate) fn render_math(
         )
     };
 
-    Ok(Node::Element(Element {
+    let rendered = Arc::new(CachedMath::new(Node::Element(Element {
         tag_name: tag_name.into(),
         properties: vec![
             (
@@ -190,7 +344,16 @@ pub(crate) fn render_math(
         ],
         children: vec![Node::Element(svg)],
         position: None,
-    }))
+    })));
+
+    if let Ok(mut cache) = math_cache().write() {
+        if cache.len() >= MAX_CACHED_FORMULAS {
+            cache.clear();
+        }
+        cache.insert(cache_key, Arc::clone(&rendered));
+    }
+
+    Ok(rendered)
 }
 
 fn validate_macros(macros: &HashMap<String, String>) -> Result<(), MathError> {
@@ -370,87 +533,680 @@ fn valid_macro_name(name: &str) -> bool {
     tokens.next() == Some(name) && name.starts_with('\\') && tokens.next().is_none()
 }
 
-struct LimitedBuffer {
-    bytes: Vec<u8>,
-    limit: usize,
+/// Zero-allocation streaming `serde::Serializer` that enforces `MAX_AST_BYTES`, `MAX_AST_NODES`,
+/// and `MAX_ARRAY_CELLS` in a single pass directly over `ratex_parser::ParseNode` without
+/// serializing to a JSON byte buffer or building a `serde_json::Value` tree.
+fn validate_ast_structure(parsed: &[ParseNode]) -> Result<(), MathError> {
+    let mut state = AstBudgetState::default();
+    parsed
+        .serialize(AstBudgetSerializer {
+            state: &mut state,
+            capture: ValueCapture::None,
+        })
+        .map_err(AstSerError::into_math_error)
 }
 
-impl LimitedBuffer {
-    const fn new(limit: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-        }
-    }
+#[derive(Default)]
+struct AstBudgetState {
+    array_cells: usize,
+    bytes: usize,
+    node_count: usize,
 }
 
-impl Write for LimitedBuffer {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(io::Error::other(
-                "serialized math AST exceeds its byte limit",
-            ));
+impl AstBudgetState {
+    fn add_bytes(&mut self, n: usize) -> Result<(), AstSerError> {
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes > MAX_AST_BYTES {
+            return Err(AstSerError::Math(MathError::Parse(format!(
+                "expanded formula exceeds the {MAX_AST_BYTES}-byte AST limit"
+            ))));
         }
-        self.bytes.extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
 
-fn validate_ast_structure(parsed: &[ParseNode]) -> Result<(), MathError> {
-    let mut buffer = LimitedBuffer::new(MAX_AST_BYTES);
-    serde_json::to_writer(&mut buffer, parsed).map_err(|_| {
-        MathError::Parse(format!(
-            "expanded formula exceeds the {MAX_AST_BYTES}-byte AST limit"
-        ))
-    })?;
-    let value: Value = serde_json::from_slice(&buffer.bytes)
-        .map_err(|_| MathError::Parse("RaTeX returned an invalid math AST".into()))?;
-    let mut stack = vec![&value];
-    let mut node_count = 0usize;
-    let mut array_cells = 0usize;
+#[derive(Debug)]
+enum AstSerError {
+    Custom(String),
+    Math(MathError),
+}
 
-    while let Some(value) = stack.pop() {
-        match value {
-            Value::Array(values) => stack.extend(values),
-            Value::Object(object) => {
-                if object.contains_key("mode") && object.get("type").is_some_and(Value::is_string) {
-                    node_count += 1;
-                    if node_count > MAX_AST_NODES {
-                        return Err(MathError::Parse(format!(
-                            "expanded formula exceeds the {MAX_AST_NODES}-node AST limit"
-                        )));
-                    }
-                }
-                if object.get("type").and_then(Value::as_str) == Some("array") {
-                    let rows = object
-                        .get("body")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| {
-                            MathError::Parse("RaTeX returned an invalid array AST".into())
-                        })?;
-                    let max_columns = rows
-                        .iter()
-                        .map(|row| row.as_array().map_or(0, Vec::len))
-                        .max()
-                        .unwrap_or(0);
-                    let cells = rows.len().saturating_mul(max_columns);
-                    array_cells = array_cells.saturating_add(cells);
-                    if array_cells > MAX_ARRAY_CELLS {
-                        return Err(MathError::Parse(format!(
-                            "arrays exceed the {MAX_ARRAY_CELLS}-cell layout limit"
-                        )));
-                    }
-                }
-                stack.extend(object.values());
-            }
-            _ => {}
+impl AstSerError {
+    fn into_math_error(self) -> MathError {
+        match self {
+            Self::Math(error) => error,
+            Self::Custom(_) => MathError::Parse("RaTeX returned an invalid math AST".into()),
         }
     }
-    Ok(())
+}
+
+impl fmt::Display for AstSerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Custom(message) => formatter.write_str(message),
+            Self::Math(error) => fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
+impl Error for AstSerError {}
+
+impl ser::Error for AstSerError {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        Self::Custom(msg.to_string())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldKey {
+    Body,
+    Mode,
+    Other,
+    Type,
+}
+
+#[derive(Default)]
+struct BodyMeasure {
+    is_array: bool,
+    max_columns: usize,
+    rows: usize,
+}
+
+enum ValueCapture<'a> {
+    Body(&'a mut BodyMeasure),
+    BodyRow(&'a mut usize),
+    None,
+    TypeField(&'a mut TypeFieldState),
+}
+
+#[derive(Default)]
+struct TypeFieldState {
+    is_array: bool,
+    is_string: bool,
+}
+
+struct AstBudgetSerializer<'a, 'b> {
+    capture: ValueCapture<'b>,
+    state: &'a mut AstBudgetState,
+}
+
+struct AstKeySerializer<'a> {
+    field: FieldKey,
+    state: &'a mut AstBudgetState,
+}
+
+impl Serializer for AstKeySerializer<'_> {
+    type Ok = FieldKey;
+    type Error = AstSerError;
+    type SerializeSeq = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeTuple = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeTupleStruct = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeTupleVariant = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeMap = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeStruct = ser::Impossible<FieldKey, AstSerError>;
+    type SerializeStructVariant = ser::Impossible<FieldKey, AstSerError>;
+
+    fn serialize_bool(self, _: bool) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_i8(self, _: i8) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_i16(self, _: i16) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_i32(self, _: i32) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_i64(self, _: i64) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_u8(self, _: u8) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_u16(self, _: u16) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_u32(self, _: u32) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_u64(self, _: u64) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_f32(self, _: f32) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_f64(self, _: f64) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_char(self, v: char) -> Result<FieldKey, AstSerError> {
+        self.state.add_bytes(v.len_utf8() + 2)?;
+        Ok(FieldKey::Other)
+    }
+    fn serialize_str(mut self, v: &str) -> Result<FieldKey, AstSerError> {
+        self.state.add_bytes(v.len() + 2)?;
+        self.field = match v {
+            "mode" => FieldKey::Mode,
+            "type" => FieldKey::Type,
+            "body" => FieldKey::Body,
+            _ => FieldKey::Other,
+        };
+        Ok(self.field)
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<FieldKey, AstSerError> {
+        self.state.add_bytes(v.len())?;
+        Ok(FieldKey::Other)
+    }
+    fn serialize_none(self) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<FieldKey, AstSerError> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<FieldKey, AstSerError> {
+        self.serialize_str(variant)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<FieldKey, AstSerError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<FieldKey, AstSerError> {
+        Ok(FieldKey::Other)
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, AstSerError> {
+        Err(AstSerError::Custom("non-string map key".into()))
+    }
+}
+
+struct AstSeqValidator<'a, 'b> {
+    capture: ValueCapture<'b>,
+    count: usize,
+    state: &'a mut AstBudgetState,
+}
+
+impl AstSeqValidator<'_, '_> {
+    fn serialize_item<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        if self.count > 0 {
+            self.state.add_bytes(1)?;
+        }
+        self.count += 1;
+        match &mut self.capture {
+            ValueCapture::Body(measure) => {
+                let mut row_len = 0usize;
+                value.serialize(AstBudgetSerializer {
+                    state: self.state,
+                    capture: ValueCapture::BodyRow(&mut row_len),
+                })?;
+                measure.rows += 1;
+                measure.max_columns = measure.max_columns.max(row_len);
+                Ok(())
+            }
+            ValueCapture::BodyRow(row_len) => {
+                **row_len += 1;
+                value.serialize(AstBudgetSerializer {
+                    state: self.state,
+                    capture: ValueCapture::None,
+                })
+            }
+            ValueCapture::None | ValueCapture::TypeField(_) => {
+                value.serialize(AstBudgetSerializer {
+                    state: self.state,
+                    capture: ValueCapture::None,
+                })
+            }
+        }
+    }
+
+    fn finish(self) -> Result<(), AstSerError> {
+        self.state.add_bytes(1)
+    }
+}
+
+impl SerializeSeq for AstSeqValidator<'_, '_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        self.serialize_item(value)
+    }
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl SerializeTuple for AstSeqValidator<'_, '_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        self.serialize_item(value)
+    }
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl SerializeTupleStruct for AstSeqValidator<'_, '_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        self.serialize_item(value)
+    }
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl SerializeTupleVariant for AstSeqValidator<'_, '_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        self.serialize_item(value)
+    }
+    fn end(self) -> Result<(), AstSerError> {
+        self.state.add_bytes(2)
+    }
+}
+
+struct AstMapValidator<'a> {
+    body: Option<BodyMeasure>,
+    count: usize,
+    current_key: FieldKey,
+    extra_close_brace: bool,
+    has_mode: bool,
+    state: &'a mut AstBudgetState,
+    type_field: TypeFieldState,
+}
+
+impl AstMapValidator<'_> {
+    fn serialize_field_value<T: ?Sized + Serialize>(
+        &mut self,
+        key: FieldKey,
+        value: &T,
+    ) -> Result<(), AstSerError> {
+        self.state.add_bytes(1)?; // `:`
+        match key {
+            FieldKey::Mode => {
+                self.has_mode = true;
+                value.serialize(AstBudgetSerializer {
+                    state: self.state,
+                    capture: ValueCapture::None,
+                })
+            }
+            FieldKey::Type => value.serialize(AstBudgetSerializer {
+                state: self.state,
+                capture: ValueCapture::TypeField(&mut self.type_field),
+            }),
+            FieldKey::Body => {
+                let mut measure = BodyMeasure::default();
+                value.serialize(AstBudgetSerializer {
+                    state: self.state,
+                    capture: ValueCapture::Body(&mut measure),
+                })?;
+                self.body = Some(measure);
+                Ok(())
+            }
+            FieldKey::Other => value.serialize(AstBudgetSerializer {
+                state: self.state,
+                capture: ValueCapture::None,
+            }),
+        }
+    }
+
+    fn finish(self) -> Result<(), AstSerError> {
+        self.state
+            .add_bytes(if self.extra_close_brace { 2 } else { 1 })?;
+        if self.has_mode && self.type_field.is_string {
+            self.state.node_count += 1;
+            if self.state.node_count > MAX_AST_NODES {
+                return Err(AstSerError::Math(MathError::Parse(format!(
+                    "expanded formula exceeds the {MAX_AST_NODES}-node AST limit"
+                ))));
+            }
+        }
+        if self.type_field.is_array {
+            let Some(measure) = self.body.filter(|measure| measure.is_array) else {
+                return Err(AstSerError::Math(MathError::Parse(
+                    "RaTeX returned an invalid array AST".into(),
+                )));
+            };
+            let cells = measure.rows.saturating_mul(measure.max_columns);
+            self.state.array_cells = self.state.array_cells.saturating_add(cells);
+            if self.state.array_cells > MAX_ARRAY_CELLS {
+                return Err(AstSerError::Math(MathError::Parse(format!(
+                    "arrays exceed the {MAX_ARRAY_CELLS}-cell layout limit"
+                ))));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SerializeMap for AstMapValidator<'_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), AstSerError> {
+        if self.count > 0 {
+            self.state.add_bytes(1)?;
+        }
+        self.count += 1;
+        self.current_key = key.serialize(AstKeySerializer {
+            state: self.state,
+            field: FieldKey::Other,
+        })?;
+        Ok(())
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), AstSerError> {
+        self.serialize_field_value(self.current_key, value)
+    }
+
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl SerializeStruct for AstMapValidator<'_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), AstSerError> {
+        if self.count > 0 {
+            self.state.add_bytes(1)?;
+        }
+        self.count += 1;
+        self.state.add_bytes(key.len() + 2)?;
+        let field_key = match key {
+            "mode" => FieldKey::Mode,
+            "type" => FieldKey::Type,
+            "body" => FieldKey::Body,
+            _ => FieldKey::Other,
+        };
+        self.serialize_field_value(field_key, value)
+    }
+
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl SerializeStructVariant for AstMapValidator<'_> {
+    type Ok = ();
+    type Error = AstSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), AstSerError> {
+        SerializeStruct::serialize_field(self, key, value)
+    }
+
+    fn end(self) -> Result<(), AstSerError> {
+        self.finish()
+    }
+}
+
+impl<'a, 'b> Serializer for AstBudgetSerializer<'a, 'b> {
+    type Ok = ();
+    type Error = AstSerError;
+    type SerializeSeq = AstSeqValidator<'a, 'b>;
+    type SerializeTuple = AstSeqValidator<'a, 'b>;
+    type SerializeTupleStruct = AstSeqValidator<'a, 'b>;
+    type SerializeTupleVariant = AstSeqValidator<'a, 'b>;
+    type SerializeMap = AstMapValidator<'a>;
+    type SerializeStruct = AstMapValidator<'a>;
+    type SerializeStructVariant = AstMapValidator<'a>;
+
+    fn serialize_bool(self, v: bool) -> Result<(), AstSerError> {
+        self.state.add_bytes(if v { 4 } else { 5 })
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), AstSerError> {
+        self.state.add_bytes(2)
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), AstSerError> {
+        self.state.add_bytes(3)
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), AstSerError> {
+        self.state.add_bytes(2)
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), AstSerError> {
+        self.state.add_bytes(3)
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), AstSerError> {
+        self.state.add_bytes(5)
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), AstSerError> {
+        self.state.add_bytes(5)
+    }
+    fn serialize_char(self, v: char) -> Result<(), AstSerError> {
+        self.state.add_bytes(v.len_utf8() + 2)
+    }
+    fn serialize_str(self, v: &str) -> Result<(), AstSerError> {
+        self.state.add_bytes(v.len() + 2)?;
+        if let ValueCapture::TypeField(type_field) = self.capture {
+            type_field.is_string = true;
+            type_field.is_array = v == "array";
+        }
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), AstSerError> {
+        self.state.add_bytes(v.len() * 2 + 2)
+    }
+    fn serialize_none(self) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), AstSerError> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), AstSerError> {
+        self.state.add_bytes(4)
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<(), AstSerError> {
+        self.serialize_str(variant)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), AstSerError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), AstSerError> {
+        self.state.add_bytes(variant.len() + 5)?;
+        value.serialize(AstBudgetSerializer {
+            state: self.state,
+            capture: ValueCapture::None,
+        })
+    }
+    fn serialize_seq(mut self, _: Option<usize>) -> Result<Self::SerializeSeq, AstSerError> {
+        self.state.add_bytes(1)?;
+        if let ValueCapture::Body(measure) = &mut self.capture {
+            measure.is_array = true;
+        }
+        Ok(AstSeqValidator {
+            capture: self.capture,
+            count: 0,
+            state: self.state,
+        })
+    }
+    fn serialize_tuple(mut self, _: usize) -> Result<Self::SerializeTuple, AstSerError> {
+        self.state.add_bytes(1)?;
+        if let ValueCapture::Body(measure) = &mut self.capture {
+            measure.is_array = true;
+        }
+        Ok(AstSeqValidator {
+            capture: self.capture,
+            count: 0,
+            state: self.state,
+        })
+    }
+    fn serialize_tuple_struct(
+        mut self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, AstSerError> {
+        self.state.add_bytes(1)?;
+        if let ValueCapture::Body(measure) = &mut self.capture {
+            measure.is_array = true;
+        }
+        Ok(AstSeqValidator {
+            capture: self.capture,
+            count: 0,
+            state: self.state,
+        })
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, AstSerError> {
+        self.state.add_bytes(variant.len() + 5)?;
+        Ok(AstSeqValidator {
+            capture: ValueCapture::None,
+            count: 0,
+            state: self.state,
+        })
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, AstSerError> {
+        self.state.add_bytes(1)?;
+        Ok(AstMapValidator {
+            body: None,
+            count: 0,
+            current_key: FieldKey::Other,
+            extra_close_brace: false,
+            has_mode: false,
+            state: self.state,
+            type_field: TypeFieldState::default(),
+        })
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, AstSerError> {
+        self.state.add_bytes(1)?;
+        Ok(AstMapValidator {
+            body: None,
+            count: 0,
+            current_key: FieldKey::Other,
+            extra_close_brace: false,
+            has_mode: false,
+            state: self.state,
+            type_field: TypeFieldState::default(),
+        })
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, AstSerError> {
+        self.state.add_bytes(variant.len() + 5)?;
+        Ok(AstMapValidator {
+            body: None,
+            count: 0,
+            current_key: FieldKey::Other,
+            extra_close_brace: true,
+            has_mode: false,
+            state: self.state,
+            type_field: TypeFieldState::default(),
+        })
+    }
 }
 
 fn math_source(node: &Node) -> Option<(&str, bool)> {
@@ -512,13 +1268,12 @@ fn parse_svg(source: &str, width: f64, height: f64) -> Result<Element, MathError
         .ok_or_else(|| MathError::InvalidSvg("SVG root has an invalid viewBox".into()))?;
 
     let mut node_count = 1;
-    let children = root
-        .children()
-        .map(|child| convert_svg_child(child, &mut node_count))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut children = Vec::new();
+    for child in root.children() {
+        if let Some(converted) = convert_svg_child(child, &mut node_count)? {
+            children.push(converted);
+        }
+    }
 
     Ok(Element {
         tag_name: "svg".into(),
@@ -581,28 +1336,24 @@ fn convert_svg_child(
     let inherited_stroke = inherited_paint(&node, "stroke", "stroke-opacity");
     let inherited_opacity =
         tag_name == "image" && node.attribute("opacity") == Some(INHERITED_OPACITY);
-    let properties = node
-        .attributes()
-        .map(|attribute| {
-            convert_svg_attribute(
-                tag_name,
-                attribute,
-                inherited_fill,
-                inherited_stroke,
-                inherited_opacity,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-    let children = node
-        .children()
-        .map(|child| convert_svg_child(child, node_count))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut properties = Vec::with_capacity(node.attributes().len());
+    for attribute in node.attributes() {
+        if let Some(converted) = convert_svg_attribute(
+            tag_name,
+            attribute,
+            inherited_fill,
+            inherited_stroke,
+            inherited_opacity,
+        )? {
+            properties.push(converted);
+        }
+    }
+    let mut children = Vec::new();
+    for child in node.children() {
+        if let Some(converted) = convert_svg_child(child, node_count)? {
+            children.push(converted);
+        }
+    }
 
     Ok(Some(Node::Element(Element {
         tag_name: tag_name.into(),
@@ -622,7 +1373,7 @@ fn convert_svg_attribute(
     let name = attribute.name();
     let value = attribute.value();
     if attribute.namespace().is_some()
-        || name.to_ascii_lowercase().starts_with("on")
+        || (name.len() >= 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on"))
         || !allowed_attribute(tag_name, name)
     {
         return Err(unsafe_attribute(tag_name, name));

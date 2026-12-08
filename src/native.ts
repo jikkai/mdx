@@ -46,6 +46,17 @@ export interface IHighlightedCodeBlock {
   hast: JsonValue
 }
 
+export interface IHighlightMapping {
+  blockId: number
+  documentId: string
+  hastIndex: number
+}
+
+export interface IPackedHighlights {
+  mappings: IHighlightMapping[]
+  uniqueHasts: JsonValue[]
+}
+
 export interface IDocumentMetadata {
   cacheKey: string
   cached: boolean
@@ -73,14 +84,25 @@ export interface IRenderedManifest {
   path: string
 }
 
+interface INativeFinishBatchResult {
+  metadataJson: string
+  modules: string[]
+}
+
 interface INativePreparedBatch {
   readonly codeBlocksJson: string
   finish(highlightsJson: string): string
+  finishPacked(
+    uniqueHastsJson: string,
+    mappingsJson: string,
+    includeModules: boolean,
+  ): INativeFinishBatchResult
   takeMetadataJson(): string
 }
 
 interface INativeBinding {
   prepareBatch(configJson: string, inputsJson: string): INativePreparedBatch
+  prepareMetadataBatch(configJson: string, inputsJson: string): INativePreparedBatch
   pruneCache(cacheDirectory: string, keepKeysJson: string): number
   removeCacheEntry(cacheDirectory: string, key: string): void
   renderManifests(configJson: string, recordsJson: string): string
@@ -89,6 +111,10 @@ interface INativeBinding {
 export interface IPreparedNativeBatch {
   codeBlocks: ICodeBlock[]
   finish(highlights: IHighlightedCodeBlock[]): IDocumentRecord[]
+  finishPacked(
+    highlights: IPackedHighlights,
+    options?: { includeModules?: boolean },
+  ): IDocumentRecord[]
   takeMetadata(): IDocumentMetadata[]
 }
 
@@ -113,16 +139,33 @@ const packageVersion = (require('../package.json') as { version: string }).versi
 const shikiVersion = (require('shiki/package.json') as { version: string }).version
 
 let nativeBinding: INativeBinding | undefined
+const configSerializationCache = new WeakMap<
+  IAmamoMDXConfig,
+  { fingerprint?: string; json: string }
+>()
+
+function nativeConfigEntry(config: IAmamoMDXConfig): { fingerprint?: string; json: string } {
+  let entry = configSerializationCache.get(config)
+  if (!entry) {
+    entry = {
+      json: JSON.stringify({
+        ...config,
+        _runtime: { packageVersion, shikiTransformers: true, shikiVersion },
+      }),
+    }
+    configSerializationCache.set(config, entry)
+  }
+  return entry
+}
 
 function nativeConfigJson(config: IAmamoMDXConfig): string {
-  return JSON.stringify({
-    ...config,
-    _runtime: { packageVersion, shikiTransformers: true, shikiVersion },
-  })
+  return nativeConfigEntry(config).json
 }
 
 export function configurationFingerprint(config: IAmamoMDXConfig): string {
-  return createHash('sha256').update(nativeConfigJson(config)).digest('hex')
+  const entry = nativeConfigEntry(config)
+  entry.fingerprint ??= createHash('sha256').update(entry.json).digest('hex')
+  return entry.fingerprint
 }
 
 function loadBinding(): INativeBinding {
@@ -180,17 +223,72 @@ function mapNativeError(error: unknown): never {
   throw new AmamoMdxError(JSON.parse(message.slice(index + marker.length)) as IDiagnostic[])
 }
 
+function combineFinishResult(result: INativeFinishBatchResult): IDocumentRecord[] {
+  const records = JSON.parse(result.metadataJson) as IDocumentRecord[]
+  const modules = result.modules
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]
+    if (record) record.module = modules[index] ?? ''
+  }
+  return records
+}
+
 export function prepareNativeBatch(
   config: IAmamoMDXConfig,
   inputs: INativeDocumentInput[],
+  options: { metadataOnly?: boolean } = {},
 ): IPreparedNativeBatch {
   try {
-    const batch = loadBinding().prepareBatch(nativeConfigJson(config), JSON.stringify(inputs))
+    const binding = loadBinding()
+    const configJson = nativeConfigJson(config)
+    const inputsJson = JSON.stringify(inputs)
+    const batch = options.metadataOnly
+      ? binding.prepareMetadataBatch(configJson, inputsJson)
+      : binding.prepareBatch(configJson, inputsJson)
+    let parsedCodeBlocks: ICodeBlock[] | undefined
     return {
-      codeBlocks: JSON.parse(batch.codeBlocksJson) as ICodeBlock[],
+      get codeBlocks(): ICodeBlock[] {
+        parsedCodeBlocks ??= JSON.parse(batch.codeBlocksJson) as ICodeBlock[]
+        return parsedCodeBlocks
+      },
       finish(highlights) {
         try {
-          return JSON.parse(batch.finish(JSON.stringify(highlights))) as IDocumentRecord[]
+          if (highlights.length === 0) {
+            return combineFinishResult(batch.finishPacked('[]', '[]', true))
+          }
+          const uniqueHasts: JsonValue[] = []
+          const seen = new Map<JsonValue, number>()
+          const mappings: IHighlightMapping[] = Array.from({ length: highlights.length })
+          for (let index = 0; index < highlights.length; index++) {
+            const item = highlights[index]
+            if (!item) continue
+            let hastIndex = seen.get(item.hast)
+            if (hastIndex === undefined) {
+              hastIndex = uniqueHasts.length
+              seen.set(item.hast, hastIndex)
+              uniqueHasts.push(item.hast)
+            }
+            mappings[index] = {
+              blockId: item.blockId,
+              documentId: item.documentId,
+              hastIndex,
+            }
+          }
+          return combineFinishResult(
+            batch.finishPacked(JSON.stringify(uniqueHasts), JSON.stringify(mappings), true),
+          )
+        } catch (error) {
+          return mapNativeError(error)
+        }
+      },
+      finishPacked(highlights, finishOptions = {}) {
+        try {
+          const includeModules = finishOptions.includeModules ?? true
+          const uniqueJson =
+            highlights.uniqueHasts.length === 0 ? '[]' : JSON.stringify(highlights.uniqueHasts)
+          const mappingsJson =
+            highlights.mappings.length === 0 ? '[]' : JSON.stringify(highlights.mappings)
+          return combineFinishResult(batch.finishPacked(uniqueJson, mappingsJson, includeModules))
         } catch (error) {
           return mapNativeError(error)
         }

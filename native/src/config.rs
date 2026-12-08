@@ -1,10 +1,18 @@
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 
-use jsonschema::Draft;
+use jsonschema::{Draft, Validator};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::Diagnostic;
+
+const MAX_CACHED_VALIDATORS: usize = 256;
+
+fn validator_cache() -> &'static RwLock<HashMap<[u8; 32], Arc<Validator>>> {
+    static CACHE: OnceLock<RwLock<HashMap<[u8; 32], Arc<Validator>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,22 +356,52 @@ impl Default for NativeMediaConfig {
     }
 }
 
-pub fn apply_schema_defaults_and_validate(
+pub fn compile_validator(
+    file: Option<&str>,
+    schema: &Value,
+) -> Result<Arc<Validator>, Vec<Diagnostic>> {
+    let key = schema_fingerprint(schema);
+    if let Ok(cache) = validator_cache().read()
+        && let Some(validator) = cache.get(&key)
+    {
+        return Ok(Arc::clone(validator));
+    }
+
+    let validator = Arc::new(
+        jsonschema::options()
+            .with_draft(Draft::Draft202012)
+            .build(schema)
+            .map_err(|error| {
+                vec![Diagnostic::error(
+                    "AMAMO_SCHEMA_INVALID",
+                    file,
+                    format!("Invalid JSON Schema: {error}"),
+                )]
+            })?,
+    );
+
+    if let Ok(mut cache) = validator_cache().write() {
+        if cache.len() >= MAX_CACHED_VALIDATORS {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&validator));
+    }
+
+    Ok(validator)
+}
+
+fn schema_fingerprint(schema: &Value) -> [u8; 32] {
+    let bytes = serde_json::to_vec(schema).unwrap_or_default();
+    *blake3::hash(&bytes).as_bytes()
+}
+
+pub fn apply_schema_defaults_and_validate_with(
     file: &str,
     value: &mut Value,
-    config: &NativeCollectionConfig,
+    schema: &Value,
+    validator: &Validator,
 ) -> Result<(), Vec<Diagnostic>> {
-    apply_defaults(value, &config.schema);
-    let validator = jsonschema::options()
-        .with_draft(Draft::Draft202012)
-        .build(&config.schema)
-        .map_err(|error| {
-            vec![Diagnostic::error(
-                "AMAMO_SCHEMA_INVALID",
-                Some(file),
-                format!("Invalid JSON Schema: {error}"),
-            )]
-        })?;
+    apply_defaults(value, schema);
     let diagnostics = validator
         .iter_errors(value)
         .map(|error| {
@@ -380,6 +418,15 @@ pub fn apply_schema_defaults_and_validate(
     } else {
         Err(diagnostics)
     }
+}
+
+pub fn apply_schema_defaults_and_validate(
+    file: &str,
+    value: &mut Value,
+    config: &NativeCollectionConfig,
+) -> Result<(), Vec<Diagnostic>> {
+    let validator = compile_validator(Some(file), &config.schema)?;
+    apply_schema_defaults_and_validate_with(file, value, &config.schema, &validator)
 }
 
 fn apply_defaults(instance: &mut Value, schema: &Value) {

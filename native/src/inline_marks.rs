@@ -94,22 +94,22 @@ impl SymmetricKind {
 }
 
 pub fn apply(tree: &mut Node, source: &str, config: &NativeMdxExtensionsConfig) {
-    if config.spoiler {
+    if config.spoiler && source.contains("||") {
         apply_symmetric(tree, source, SymmetricKind::Spoiler);
     }
-    if config.mark {
+    if config.mark && source.contains("==") {
         apply_symmetric(tree, source, SymmetricKind::Mark);
     }
-    if config.inserted {
+    if config.inserted && source.contains("++") {
         apply_symmetric(tree, source, SymmetricKind::Inserted);
     }
-    if config.emphasis_dots {
+    if config.emphasis_dots && (source.contains("《《") || source.contains('&')) {
         apply_emphasis_dots(tree, source);
     }
-    if config.superscripts {
+    if config.superscripts && source.as_bytes().contains(&b'^') {
         apply_symmetric(tree, source, SymmetricKind::Superscript);
     }
-    if config.subscripts {
+    if config.subscripts && source.as_bytes().contains(&b'~') {
         apply_symmetric(tree, source, SymmetricKind::Subscript);
     }
 }

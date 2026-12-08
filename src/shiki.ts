@@ -1,4 +1,4 @@
-import type { ShikiTransformer } from 'shiki/core'
+import type { HighlighterCore, ShikiTransformer } from 'shiki/core'
 import {
   transformerMetaHighlight,
   transformerMetaWordHighlight,
@@ -17,25 +17,62 @@ import { bundledLanguages, bundledLanguagesAlias } from 'shiki/langs'
 import { bundledThemes } from 'shiki/themes'
 
 import type { INormalizedHighlightConfig, JsonValue } from './config.js'
-import type { ICodeBlock, IHighlightedCodeBlock } from './native.js'
+import type { ICodeBlock, IHighlightedCodeBlock, IPackedHighlights } from './native.js'
 
 export interface IShikiRenderer {
   dispose(): void
   highlight(blocks: ICodeBlock[]): Promise<IHighlightedCodeBlock[]>
+  highlightPacked(blocks: ICodeBlock[]): Promise<IPackedHighlights>
+}
+
+const MAX_CACHED_BLOCKS = 8192
+const MAX_POOLED_JS_HIGHLIGHTERS = 8
+const NOTATION_PATTERN = /\[\\?!code/i
+const PLAIN_LANGUAGES = new Set(['text', 'plain', 'plaintext'])
+const sharedJsRegexCache = new Map<string, RegExp | Error>()
+
+interface IPooledJsHighlighter {
+  highlighter: HighlighterCore
+  loading: Map<string, Promise<string>>
+}
+
+const pooledJsHighlighters = new Map<string, Promise<IPooledJsHighlighter>>()
+
+function acquireJsHighlighter(
+  lightTheme: string,
+  darkTheme: string,
+): Promise<IPooledJsHighlighter> {
+  const poolKey = `${lightTheme}\0${darkTheme}`
+  const existing = pooledJsHighlighters.get(poolKey)
+  if (existing) return existing
+  if (pooledJsHighlighters.size >= MAX_POOLED_JS_HIGHLIGHTERS) {
+    pooledJsHighlighters.clear()
+  }
+  const promise = createHighlighterCore({
+    engine: createJavaScriptRegexEngine({ cache: sharedJsRegexCache }),
+    langs: [],
+    themes: [themeLoader(lightTheme), themeLoader(darkTheme)],
+  }).then((highlighter) => ({
+    highlighter,
+    loading: new Map<string, Promise<string>>(),
+  }))
+  pooledJsHighlighters.set(poolKey, promise)
+  return promise
 }
 
 function languageClassTransformer(language: string): ShikiTransformer {
+  const className = `language-${language}`
   return {
     pre(node) {
-      this.addClassToHast(node, `language-${language}`)
+      this.addClassToHast(node, className)
     },
   }
 }
 
-function metadataTransformer(metadata: string | null): ShikiTransformer {
+function metadataTransformer(metadata: string): ShikiTransformer {
   return {
     pre(node) {
-      if (metadata) node.properties['data-meta'] = metadata
+      node.properties['data-meta'] = metadata
     },
   }
 }
@@ -60,20 +97,65 @@ function languageLoader(name: string) {
 export async function createShikiRenderer(
   config: INormalizedHighlightConfig,
 ): Promise<IShikiRenderer> {
-  const engine =
-    config.engine === 'javascript'
-      ? createJavaScriptRegexEngine()
-      : createOnigurumaEngine(import('shiki/wasm'))
-  const highlighter = await createHighlighterCore({
-    engine,
-    langs: [],
-    themes: [themeLoader(config.themes.light), themeLoader(config.themes.dark)],
-  })
-  const loading = new Map<string, Promise<string>>()
+  const pooled = config.engine === 'javascript'
+  let highlighter: HighlighterCore
+  let loading: Map<string, Promise<string>>
+  if (pooled) {
+    const shared = await acquireJsHighlighter(config.themes.light, config.themes.dark)
+    highlighter = shared.highlighter
+    loading = shared.loading
+  } else {
+    highlighter = await createHighlighterCore({
+      engine: createOnigurumaEngine(import('shiki/wasm')),
+      langs: [],
+      themes: [themeLoader(config.themes.light), themeLoader(config.themes.dark)],
+    })
+    loading = new Map<string, Promise<string>>()
+  }
+  const blockCache = new Map<string, JsonValue>()
+  const languageTransformers = new Map<string, ShikiTransformer>()
+  const themes = {
+    dark: config.themes.dark,
+    light: config.themes.light,
+  }
+  // Hoist stateless transformers once per renderer so RegExp instances and closures are never
+  // re-allocated per code block.
+  const metaHighlight = transformerMetaHighlight({ className: 'line-highlighted' })
+  const metaWordHighlight = transformerMetaWordHighlight({ className: 'word-highlighted' })
+  const removeLineBreak = transformerRemoveLineBreak()
+  const notationTransformers: ShikiTransformer[] = [
+    transformerNotationHighlight({ classActiveLine: 'line-highlighted' }),
+    transformerNotationDiff({
+      classLineAdd: 'line-diff-add',
+      classLineRemove: 'line-diff-remove',
+    }),
+    transformerNotationFocus({ classActiveLine: 'line-focused' }),
+    transformerNotationErrorLevel({
+      classMap: {
+        error: ['line-highlighted', 'line-error'],
+        warning: ['line-highlighted', 'line-warning'],
+        info: ['line-highlighted', 'line-info'],
+      },
+    }),
+    transformerNotationWordHighlight({
+      classActiveWord: 'word-highlighted',
+      classActivePre: 'has-word-highlighted',
+    }),
+    transformerRemoveNotationEscape(),
+  ]
   let disposed = false
 
+  function getLanguageTransformer(language: string): ShikiTransformer {
+    let transformer = languageTransformers.get(language)
+    if (!transformer) {
+      transformer = languageClassTransformer(language)
+      languageTransformers.set(language, transformer)
+    }
+    return transformer
+  }
+
   async function loadLanguage(requested: string | null): Promise<string> {
-    if (!requested || requested === 'text' || requested === 'plain' || requested === 'plaintext') {
+    if (!requested || PLAIN_LANGUAGES.has(requested)) {
       return 'text'
     }
     const existing = loading.get(requested)
@@ -96,77 +178,110 @@ export async function createShikiRenderer(
     await Promise.all(config.languages.map((language) => loadLanguage(language)))
   }
 
+  async function highlightCore(blocks: ICodeBlock[]): Promise<IPackedHighlights> {
+    if (disposed) throw new Error('AMAMO_SHIKI_DISPOSED: Shiki renderer is disposed')
+    if (blocks.length === 0) {
+      return { mappings: [], uniqueHasts: [] }
+    }
+
+    const uniqueHasts: JsonValue[] = []
+    const batchKeyToIndex = new Map<string, number>()
+    const misses: Array<{ block: ICodeBlock; key: string; uniqueIndex: number }> = []
+    const mappings: IPackedHighlights['mappings'] = Array.from({ length: blocks.length })
+
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index]
+      if (!block) continue
+      const key = `${block.lang ?? ''}\0${block.meta ?? ''}\0${block.code}`
+      let uniqueIndex = batchKeyToIndex.get(key)
+      if (uniqueIndex === undefined) {
+        uniqueIndex = uniqueHasts.length
+        batchKeyToIndex.set(key, uniqueIndex)
+        const cached = blockCache.get(key)
+        if (cached !== undefined) {
+          uniqueHasts.push(cached)
+        } else {
+          uniqueHasts.push(null)
+          misses.push({ block, key, uniqueIndex })
+        }
+      }
+      mappings[index] = {
+        blockId: block.blockId,
+        documentId: block.documentId,
+        hastIndex: uniqueIndex,
+      }
+    }
+
+    if (misses.length > 0) {
+      const uniqueLangs = new Set<string | null>()
+      for (const miss of misses) uniqueLangs.add(miss.block.lang)
+      const resolvedLangs = new Map<string | null, string>()
+      await Promise.all(
+        [...uniqueLangs].map(async (lang) => {
+          resolvedLangs.set(lang, await loadLanguage(lang))
+        }),
+      )
+
+      for (const { block, key, uniqueIndex } of misses) {
+        const language = block.lang
+        const meta = block.meta
+        const transformers: ShikiTransformer[] = []
+        if (language && !PLAIN_LANGUAGES.has(language)) {
+          transformers.push(getLanguageTransformer(language))
+        }
+        if (meta) {
+          transformers.push(metadataTransformer(meta))
+          if (meta.includes('{')) transformers.push(metaHighlight)
+          if (meta.includes('/')) transformers.push(metaWordHighlight)
+        }
+        if (NOTATION_PATTERN.test(block.code)) {
+          transformers.push(...notationTransformers)
+        }
+        transformers.push(removeLineBreak)
+
+        const hast = highlighter.codeToHast(block.code, {
+          colorReplacements: config.colorReplacements,
+          lang: resolvedLangs.get(language) ?? 'text',
+          meta: meta ? { __raw: meta } : undefined,
+          themes,
+          transformers,
+        }) as unknown as JsonValue
+
+        uniqueHasts[uniqueIndex] = hast
+        if (blockCache.size >= MAX_CACHED_BLOCKS) {
+          blockCache.clear()
+        }
+        blockCache.set(key, hast)
+      }
+    }
+
+    return { mappings, uniqueHasts }
+  }
+
   return {
     dispose() {
       if (disposed) return
       disposed = true
-      highlighter.dispose()
+      blockCache.clear()
+      languageTransformers.clear()
+      if (!pooled) highlighter.dispose()
     },
     async highlight(blocks) {
-      if (disposed) throw new Error('AMAMO_SHIKI_DISPOSED: Shiki renderer is disposed')
-      const keys = blocks.map(
-        (block) => JSON.stringify([block.lang, block.meta, block.code]) as string,
-      )
-      const uniqueBlocks = new Map<string, ICodeBlock>()
-      for (const [index, block] of blocks.entries()) {
-        const key = keys[index]
-        if (key !== undefined && !uniqueBlocks.has(key)) uniqueBlocks.set(key, block)
-      }
-      const entries = [...uniqueBlocks.entries()]
-      const languages = await Promise.all(entries.map(([, block]) => loadLanguage(block.lang)))
-      const highlighted = new Map<string, JsonValue>()
-      for (const [index, [key, block]] of entries.entries()) {
-        const language = block.lang
-        const hast = highlighter.codeToHast(block.code, {
-          colorReplacements: config.colorReplacements,
-          lang: languages[index] ?? 'text',
-          meta: block.meta ? { __raw: block.meta } : undefined,
-          themes: {
-            light: config.themes.light,
-            dark: config.themes.dark,
-          },
-          transformers: [
-            ...(language && !['text', 'plain', 'plaintext'].includes(language)
-              ? [languageClassTransformer(language)]
-              : []),
-            metadataTransformer(block.meta),
-            transformerMetaHighlight({ className: 'line-highlighted' }),
-            transformerMetaWordHighlight({ className: 'word-highlighted' }),
-            transformerNotationHighlight({ classActiveLine: 'line-highlighted' }),
-            transformerNotationDiff({
-              classLineAdd: 'line-diff-add',
-              classLineRemove: 'line-diff-remove',
-            }),
-            transformerNotationFocus({ classActiveLine: 'line-focused' }),
-            transformerNotationErrorLevel({
-              classMap: {
-                error: ['line-highlighted', 'line-error'],
-                warning: ['line-highlighted', 'line-warning'],
-                info: ['line-highlighted', 'line-info'],
-              },
-            }),
-            transformerNotationWordHighlight({
-              classActiveWord: 'word-highlighted',
-              classActivePre: 'has-word-highlighted',
-            }),
-            transformerRemoveLineBreak(),
-            transformerRemoveNotationEscape(),
-          ],
-        })
-        highlighted.set(key, JSON.parse(JSON.stringify(hast)) as JsonValue)
-      }
-      return blocks.map((block, index) => {
-        const key = keys[index]
-        const hast = key === undefined ? undefined : highlighted.get(key)
-        if (hast === undefined) {
+      const packed = await highlightCore(blocks)
+      return packed.mappings.map((mapping) => {
+        const hast = packed.uniqueHasts[mapping.hastIndex]
+        if (hast === undefined || hast === null) {
           throw new Error('AMAMO_SHIKI_RESULT_MISSING: Highlighted code block is missing')
         }
         return {
-          blockId: block.blockId,
-          documentId: block.documentId,
+          blockId: mapping.blockId,
+          documentId: mapping.documentId,
           hast,
         }
       })
+    },
+    highlightPacked(blocks) {
+      return highlightCore(blocks)
     },
   }
 }

@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use jsonschema::Validator;
 use serde_json::{Map, Value};
 use swc_core::common::{DUMMY_SP, SyntaxContext};
 use swc_core::ecma::ast::{
@@ -12,11 +15,19 @@ use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 use crate::Diagnostic;
 use crate::config::{
     NativeCollectionConfig, NativeMdxConfig, NativeMediaConfig, apply_schema_defaults_and_validate,
+    apply_schema_defaults_and_validate_with,
 };
 use crate::content::{TocItem, apply_heading_ids, prepare_content};
 use crate::escape::{align_text, slice_mdast_text};
-use crate::hast::{remove_table_line_breaks, rewrite_document_anchors, rewrite_media};
-use crate::math::replace_math;
+use crate::hast::{
+    MediaBatchCache, remove_table_line_breaks, rewrite_document_anchors, rewrite_media,
+    rewrite_media_with_cache,
+};
+use crate::math::{MathBatchContext, replace_math_with_context};
+use crate::static_jsx::{
+    CompiledStaticSubtree, choose_sentinel_prefix, patch_swc_for_static_subtrees,
+    splice_static_subtrees,
+};
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +46,8 @@ pub struct PreparedMdx {
     pub missing_dependencies: Vec<PathBuf>,
     pub diagnostics: Vec<Diagnostic>,
     pub reading_words: usize,
+    pub(crate) sentinel_prefix: String,
+    pub(crate) static_subtrees: Vec<Arc<CompiledStaticSubtree>>,
     structured_data: crate::content::StructuredData,
     synthetic_jsx_spans: Vec<swc_core::common::Span>,
     toc: Vec<TocItem>,
@@ -47,11 +60,38 @@ pub struct ParsedFrontmatter {
     pub frontmatter: Value,
 }
 
+#[allow(dead_code)]
 pub fn parse_frontmatter(
     file: &str,
     source: &str,
     collection: &NativeCollectionConfig,
 ) -> Result<ParsedFrontmatter, Vec<Diagnostic>> {
+    let (body, mut frontmatter) = decode_frontmatter_yaml(file, source)?;
+    apply_schema_defaults_and_validate(file, &mut frontmatter, collection)?;
+    Ok(ParsedFrontmatter {
+        body: body.to_owned(),
+        frontmatter,
+    })
+}
+
+pub fn parse_frontmatter_with_validator(
+    file: &str,
+    source: &str,
+    collection: &NativeCollectionConfig,
+    validator: &Validator,
+) -> Result<ParsedFrontmatter, Vec<Diagnostic>> {
+    let (body, mut frontmatter) = decode_frontmatter_yaml(file, source)?;
+    apply_schema_defaults_and_validate_with(file, &mut frontmatter, &collection.schema, validator)?;
+    Ok(ParsedFrontmatter {
+        body: body.to_owned(),
+        frontmatter,
+    })
+}
+
+fn decode_frontmatter_yaml<'a>(
+    file: &str,
+    source: &'a str,
+) -> Result<(&'a str, Value), Vec<Diagnostic>> {
     let (yaml, body) = split_frontmatter(file, source)?;
     let mut frontmatter = match yaml {
         Some(value) => yaml_serde::from_str::<Value>(value).map_err(|error| {
@@ -73,15 +113,10 @@ pub fn parse_frontmatter(
             "YAML frontmatter must be an object",
         )]);
     }
-
-    apply_schema_defaults_and_validate(file, &mut frontmatter, collection)?;
-
-    Ok(ParsedFrontmatter {
-        body: body.to_owned(),
-        frontmatter,
-    })
+    Ok((body, frontmatter))
 }
 
+#[allow(dead_code)]
 pub fn prepare_mdx(
     document_id: &str,
     file: &str,
@@ -91,54 +126,128 @@ pub fn prepare_mdx(
     root: &Path,
     media: &NativeMediaConfig,
 ) -> Result<PreparedMdx, Vec<Diagnostic>> {
+    let math_context = MathBatchContext::new();
+    let media_cache = MediaBatchCache::new(root);
+    prepare_mdx_with_context(
+        document_id,
+        file,
+        body,
+        config,
+        highlight,
+        &media_cache,
+        media,
+        &math_context,
+    )
+}
+
+pub(crate) fn prepare_mdx_with_context(
+    document_id: &str,
+    file: &str,
+    body: &str,
+    config: &NativeMdxConfig,
+    highlight: bool,
+    media_cache: &MediaBatchCache,
+    media: &NativeMediaConfig,
+    math_context: &MathBatchContext,
+) -> Result<PreparedMdx, Vec<Diagnostic>> {
     let options = mdx_options(file, config);
     let mut mdast = mdxjs::mdast_util_from_mdx(body, &options)
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
-    if config.extensions.ruby.enabled {
+    if config.extensions.ruby.enabled && (body.contains('｜') || body.contains('&')) {
         crate::ruby::apply(&mut mdast, config.extensions.ruby.lang.as_deref());
     }
-    let abbreviations = crate::abbreviations::extract_definitions(
-        &mut mdast,
-        body,
-        &config.extensions.abbreviations,
-    );
+    let abbreviations = if config.extensions.abbreviations.enabled && body.contains("*[") {
+        crate::abbreviations::extract_definitions(
+            &mut mdast,
+            body,
+            &config.extensions.abbreviations,
+        )
+    } else if config.extensions.abbreviations.enabled {
+        config.extensions.abbreviations.definitions.clone()
+    } else {
+        HashMap::new()
+    };
     let content = prepare_content(&mut mdast, &config.extensions);
     let reading_words = reading_units(&mdast);
     let mut code_blocks = Vec::new();
     if highlight {
         collect_code_blocks(&mdast, document_id, &mut code_blocks);
     }
-    if config.hard_breaks {
+    if config.hard_breaks && body.contains(['\n', '\r']) {
         apply_hard_breaks(&mut mdast, body);
     }
     let mut tree = mdxjs::mdast_util_to_hast(&mdast);
-    crate::alerts::apply(&mut tree, body, &config.extensions.alerts);
-    crate::containers::apply(
-        &mut tree,
-        body,
-        &config.extensions.containers,
-        config.hard_breaks,
-    );
-    if config.extensions.definition_lists {
+    if config.extensions.alerts.enabled && body.contains("[!") {
+        crate::alerts::apply(&mut tree, body, &config.extensions.alerts);
+    }
+    if config.extensions.containers.enabled && body.contains(":::") {
+        crate::containers::apply(
+            &mut tree,
+            body,
+            &config.extensions.containers,
+            config.hard_breaks,
+        );
+    }
+    if config.extensions.definition_lists && (body.contains(':') || body.contains('&')) {
         crate::definition_lists::apply(&mut tree, body, config.hard_breaks);
     }
-    crate::figures::apply(&mut tree, &config.extensions.figures);
-    crate::wiki_links::apply(&mut tree, body, &config.extensions.wiki_links);
+    if config.extensions.figures.enabled
+        && (body.contains('!') || body.contains("<img") || body.contains("<IMG"))
+    {
+        crate::figures::apply(&mut tree, &config.extensions.figures);
+    }
+    if config.extensions.wiki_links.enabled && body.contains("[[") {
+        crate::wiki_links::apply(&mut tree, body, &config.extensions.wiki_links);
+    }
     crate::inline_marks::apply(&mut tree, body, &config.extensions);
-    if config.extensions.abbreviations.enabled {
+    if config.extensions.abbreviations.enabled && !abbreviations.is_empty() {
         crate::abbreviations::apply(&mut tree, &abbreviations, body);
     }
-    crate::smartypants::apply(&mut tree, body, &config.extensions.smartypants);
-    rewrite_document_anchors(&mut tree, document_id);
-    replace_math(&mut tree, file, &config.math)?;
-    remove_table_line_breaks(&mut tree);
-    let media = rewrite_media(&mut tree, root, Path::new(file), media)?;
-    let toc = apply_heading_ids(
-        &mut tree,
-        &content.headings,
-        &config.extensions.autolink_headings,
-    );
-    crate::links::apply_external_links(&mut tree, &config.extensions.external_links);
+    if config.extensions.smartypants.enabled
+        && (body.contains(['"', '\'']) || body.contains("--") || body.contains("..."))
+    {
+        crate::smartypants::apply(&mut tree, body, &config.extensions.smartypants);
+    }
+    if config.extensions.footnotes && body.contains("[^") {
+        rewrite_document_anchors(&mut tree, document_id);
+    }
+    let sentinel_prefix = choose_sentinel_prefix(body);
+    let mut static_subtrees = Vec::new();
+    if config.math.enabled && body.contains('$') {
+        replace_math_with_context(
+            &mut tree,
+            file,
+            &config.math,
+            math_context,
+            &sentinel_prefix,
+            &mut static_subtrees,
+        )?;
+    }
+    if config.extensions.tables.unwrap_or(config.gfm) && body.contains('|') {
+        remove_table_line_breaks(&mut tree);
+    }
+    let media = if media.enabled {
+        rewrite_media_with_cache(&mut tree, media_cache, Path::new(file), media)?
+    } else {
+        rewrite_media(
+            &mut tree,
+            &media_cache.normalized_root,
+            Path::new(file),
+            media,
+        )?
+    };
+    let toc = if content.headings.is_empty() {
+        Vec::new()
+    } else {
+        apply_heading_ids(
+            &mut tree,
+            &content.headings,
+            &config.extensions.autolink_headings,
+        )
+    };
+    if config.extensions.external_links.enabled && (body.contains(':') || body.contains("//")) {
+        crate::links::apply_external_links(&mut tree, &config.extensions.external_links);
+    }
 
     Ok(PreparedMdx {
         code_blocks,
@@ -146,6 +255,8 @@ pub fn prepare_mdx(
         missing_dependencies: media.missing_dependencies,
         diagnostics: media.diagnostics,
         reading_words,
+        sentinel_prefix,
+        static_subtrees,
         structured_data: content.structured_data,
         synthetic_jsx_spans: media.synthetic_jsx_spans,
         toc,
@@ -271,13 +382,20 @@ pub fn finish_mdx(
         &options,
         &location,
     )?;
-    program.module.visit_mut_with(&mut ReactStyleProperties);
+    program
+        .module
+        .visit_mut_with(&mut ReactStyleProperties::default());
     mdxjs::mdx_plugin_recma_document(&mut program, &options, Some(&location))
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
     mdxjs::mdx_plugin_recma_jsx_rewrite(&mut program, &options, Some(&location), &explicit_jsxs)
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
+    patch_swc_for_static_subtrees(&mut program.module.body, &prepared.static_subtrees, config);
 
-    let mut module = program.serialize();
+    let mut module = splice_static_subtrees(
+        program.serialize(),
+        &prepared.sentinel_prefix,
+        &prepared.static_subtrees,
+    );
     module.push_str("export const frontmatter = ");
     module.push_str(&serde_json::to_string(frontmatter).expect("JSON values serialize"));
     module.push_str(";\n");
@@ -309,22 +427,34 @@ fn append_toc_export(
     let items = toc
         .iter()
         .map(|item| {
-            let root = mdxjs::hast::Node::Root(mdxjs::hast::Root {
-                children: item.title.clone(),
-                position: None,
-            });
-            let mut title_explicit_jsxs = Default::default();
-            let mut title =
-                mdxjs::hast_util_to_swc(&root, options, Some(location), &mut title_explicit_jsxs)
-                    .map_err(|error| vec![mdx_diagnostic(file, error)])?;
-            comments.append(&mut title.comments);
-            let title = match title.module.body.pop() {
-                Some(ModuleItem::Stmt(Stmt::Expr(expression))) => expression.expr,
-                _ => Box::new(Expr::Lit(Lit::Str(Str {
+            let title = if let [mdxjs::hast::Node::Text(text)] = item.title.as_slice() {
+                Box::new(Expr::Lit(Lit::Str(Str {
                     raw: None,
                     span: DUMMY_SP,
-                    value: String::new().into(),
-                }))),
+                    value: text.value.clone().into(),
+                })))
+            } else {
+                let root = mdxjs::hast::Node::Root(mdxjs::hast::Root {
+                    children: item.title.clone(),
+                    position: None,
+                });
+                let mut title_explicit_jsxs = Default::default();
+                let mut title = mdxjs::hast_util_to_swc(
+                    &root,
+                    options,
+                    Some(location),
+                    &mut title_explicit_jsxs,
+                )
+                .map_err(|error| vec![mdx_diagnostic(file, error)])?;
+                comments.append(&mut title.comments);
+                match title.module.body.pop() {
+                    Some(ModuleItem::Stmt(Stmt::Expr(expression))) => expression.expr,
+                    _ => Box::new(Expr::Lit(Lit::Str(Str {
+                        raw: None,
+                        span: DUMMY_SP,
+                        value: String::new().into(),
+                    }))),
+                }
             };
             Ok(Some(ExprOrSpread {
                 expr: Box::new(Expr::Object(ObjectLit {
@@ -395,7 +525,10 @@ fn export_const(name: &str, value: Expr) -> ModuleItem {
     }))
 }
 
-struct ReactStyleProperties;
+#[derive(Default)]
+struct ReactStyleProperties {
+    cache: HashMap<String, Option<Expr>>,
+}
 
 impl VisitMut for ReactStyleProperties {
     fn visit_mut_jsx_attr(&mut self, attribute: &mut JSXAttr) {
@@ -408,7 +541,15 @@ impl VisitMut for ReactStyleProperties {
         if name.sym != *"style" {
             return;
         }
-        let Some(style) = react_style_object(style.value.as_ref()) else {
+        let raw = style.value.as_ref();
+        let parsed = if let Some(cached) = self.cache.get(raw) {
+            cached.clone()
+        } else {
+            let computed = react_style_object(raw);
+            self.cache.insert(raw.to_owned(), computed.clone());
+            computed
+        };
+        let Some(style) = parsed else {
             return;
         };
         attribute.value = Some(JSXAttrValue::JSXExprContainer(JSXExprContainer {
@@ -449,7 +590,7 @@ fn react_style_object(style: &str) -> Option<Expr> {
     }))
 }
 
-fn react_style_name(name: &str) -> String {
+pub(crate) fn react_style_name(name: &str) -> String {
     if name.starts_with("--") {
         return name.into();
     }

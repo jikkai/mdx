@@ -10,8 +10,8 @@ import { normalizeConfig } from './config.js'
 import type {
   IDocumentMetadata,
   IDocumentRecord,
-  IHighlightedCodeBlock,
   INativeDocumentInput,
+  IPackedHighlights,
 } from './native.js'
 import {
   configurationFingerprint,
@@ -69,8 +69,15 @@ interface IDiscoveredDocument {
   input: INativeDocumentInput
 }
 
+interface IIncrementalOutputChange {
+  next: IDocumentMetadata
+  previous: IDocumentMetadata | undefined
+}
+
 let temporaryFileId = 0
 const execFileAsync = promisify(execFile)
+const EMPTY_PACKED_HIGHLIGHTS: IPackedHighlights = { mappings: [], uniqueHasts: [] }
+const GENERATED_COLLECTION_TYPES = generateCollectionTypes()
 
 class Compiler implements IAdapterCompiler {
   public readonly generatedCollectionModule: string
@@ -79,8 +86,12 @@ class Compiler implements IAdapterCompiler {
   private disposed = false
   private generatedListener: ((paths: string[]) => Promise<void> | void) | undefined
   private readonly gitModifiedTimes = new Map<string, string>()
+  private readonly lastWritten = new Map<string, string>()
   private readonly modules = new Map<string, string>()
+  private outputsInitialized = false
+  private readonly realpathCache = new Map<string, string>()
   private readonly records = new Map<string, IDocumentMetadata>()
+  private sortedRecordsCache: IDocumentMetadata[] | undefined
   private readonly sources = new Map<string, string>()
   private shikiPromise: Promise<IShikiRenderer> | undefined
   private tail: Promise<void> = Promise.resolve()
@@ -111,11 +122,11 @@ class Compiler implements IAdapterCompiler {
   }
 
   public transform(file: string): Promise<ITransformResult> {
-    return this.enqueue(() => this.transformNow(cleanFileId(file)))
+    return this.enqueue(() => this.transformNow(this.resolveFileId(file)))
   }
 
   public transformSource(file: string, source: string): Promise<ITransformResult> {
-    return this.enqueue(() => this.transformNow(cleanFileId(file), source))
+    return this.enqueue(() => this.transformNow(this.resolveFileId(file), source))
   }
 
   public scan(): Promise<IBuildResult> {
@@ -123,7 +134,7 @@ class Compiler implements IAdapterCompiler {
   }
 
   public remove(file: string): Promise<number> {
-    return this.enqueue(() => this.removeNow(cleanFileId(file)))
+    return this.enqueue(() => this.removeNow(this.resolveFileId(file)))
   }
 
   public async dispose(): Promise<void> {
@@ -133,12 +144,13 @@ class Compiler implements IAdapterCompiler {
       this.watcher = undefined
       const shiki = this.shikiPromise ? await this.shikiPromise : undefined
       shiki?.dispose()
+      this.realpathCache.clear()
       this.disposed = true
     }, false)
   }
 
   public isContentFile(file: string): boolean {
-    return this.metadataForFile(cleanFileId(file)) !== undefined
+    return this.metadataForFile(this.resolveFileId(file)) !== undefined
   }
 
   public filesReferencingMedia(file: string): string[] {
@@ -162,7 +174,8 @@ class Compiler implements IAdapterCompiler {
       const file = path.resolve(this.config.root, filename.toString())
       if (!this.isContentFile(file) && !this.records.has(file)) return
       return this.enqueue(async () => {
-        const absolute = cleanFileId(file)
+        this.realpathCache.delete(file)
+        const absolute = this.resolveFileId(file)
         try {
           await this.transformNow(absolute)
         } catch (error) {
@@ -181,6 +194,16 @@ class Compiler implements IAdapterCompiler {
     this.generatedListener = undefined
   }
 
+  private resolveFileId(file: string): string {
+    const stripped = file.split('?')[0] ?? file
+    const cached = this.realpathCache.get(stripped)
+    if (cached !== undefined) return cached
+    const resolved = cleanFileId(stripped)
+    if (this.realpathCache.size >= 4096) this.realpathCache.clear()
+    this.realpathCache.set(stripped, resolved)
+    return resolved
+  }
+
   private enqueue<T>(operation: () => Promise<T>, requireOpen = true): Promise<T> {
     const run = async () => {
       if (requireOpen && this.disposed)
@@ -196,8 +219,14 @@ class Compiler implements IAdapterCompiler {
   }
 
   private async buildNow(): Promise<IBuildResult> {
+    if (!this.config.cache.enabled && this.config.highlight.enabled) {
+      this.shikiPromise ??= createShikiRenderer(this.config.highlight)
+    }
     const discovered = await this.discover()
-    const records = await this.compile(discovered.map((document) => document.input))
+    const records = await this.compile(
+      discovered.map((document) => document.input),
+      this.retainModules,
+    )
     this.replaceRecords(
       records.map(documentMetadata),
       discovered.map((document) => document.input),
@@ -225,7 +254,7 @@ class Compiler implements IAdapterCompiler {
   private async scanNow(): Promise<IBuildResult> {
     const discovered = await this.discover()
     const inputs = discovered.map((document) => document.input)
-    const records = prepareNativeBatch(this.config, inputs).takeMetadata()
+    const records = prepareNativeBatch(this.config, inputs, { metadataOnly: true }).takeMetadata()
     this.replaceRecords(records, inputs)
     this.modules.clear()
     const changed = await this.writeOutputs()
@@ -245,9 +274,11 @@ class Compiler implements IAdapterCompiler {
   }
 
   private async removeNow(file: string): Promise<number> {
+    this.realpathCache.delete(file)
     const current = this.records.get(file)
     if (!current) return 0
     this.records.delete(file)
+    this.sortedRecordsCache = undefined
     this.modules.delete(file)
     this.sources.delete(file)
     const changed = await this.writeOutputs()
@@ -290,15 +321,28 @@ class Compiler implements IAdapterCompiler {
       }
     }
     const document = await this.readDocument(metadata, source)
-    const records = await this.compile([document.input])
+    const records = await this.compile([document.input], true)
     const record = records[0]
     if (!record) throw new Error(`AMAMO_NATIVE_RESULT_MISSING: ${file}`)
-    this.records.set(file, documentMetadata(record))
+    const nextMeta = documentMetadata(record)
+    this.records.set(file, nextMeta)
+    if (
+      this.sortedRecordsCache &&
+      current &&
+      current.collection === nextMeta.collection &&
+      current.key === nextMeta.key
+    ) {
+      const idx = this.sortedRecordsCache.findIndex((item) => item.file === file)
+      if (idx !== -1) this.sortedRecordsCache[idx] = nextMeta
+      else this.sortedRecordsCache = undefined
+    } else {
+      this.sortedRecordsCache = undefined
+    }
     if (this.retainModules) {
       this.modules.set(file, record.module)
       this.sources.set(file, document.input.source)
     }
-    const changed = await this.writeOutputs()
+    const changed = await this.writeOutputs({ next: nextMeta, previous: current })
     if (this.config.cache.enabled && current && current.cacheKey !== record.cacheKey) {
       removeNativeCacheEntry(this.config.cache.directory, current.cacheKey)
     }
@@ -312,23 +356,33 @@ class Compiler implements IAdapterCompiler {
     }
   }
 
-  private async compile(inputs: INativeDocumentInput[]): Promise<IDocumentRecord[]> {
+  private async compile(
+    inputs: INativeDocumentInput[],
+    includeModules: boolean,
+  ): Promise<IDocumentRecord[]> {
     const batch = prepareNativeBatch(this.config, inputs)
-    let highlights: IHighlightedCodeBlock[] = []
+    let highlights: IPackedHighlights = EMPTY_PACKED_HIGHLIGHTS
     if (this.config.highlight.enabled && batch.codeBlocks.length > 0) {
       this.shikiPromise ??= createShikiRenderer(this.config.highlight)
-      highlights = await (await this.shikiPromise).highlight(batch.codeBlocks)
+      highlights = await (await this.shikiPromise).highlightPacked(batch.codeBlocks)
     }
-    return batch.finish(highlights)
+    return batch.finishPacked(highlights, { includeModules })
   }
 
   private async discover(): Promise<IDiscoveredDocument[]> {
+    const sortedCollections = Object.entries(this.config.collections).toSorted(([left], [right]) =>
+      left.localeCompare(right),
+    )
+    const walkedByCollection = await Promise.all(
+      sortedCollections.map(async ([collection, config]) => ({
+        collection,
+        files: await walkFiles(config.directory),
+      })),
+    )
     const documentsMetadata: IFileMetadata[] = []
     const keys = new Map<string, string>()
-    for (const [collection, config] of Object.entries(this.config.collections).toSorted(
-      ([left], [right]) => left.localeCompare(right),
-    )) {
-      for (const file of await walkFiles(config.directory)) {
+    for (const { collection, files } of walkedByCollection) {
+      for (const file of files) {
         const metadata = this.metadataForFile(file, collection)
         if (!metadata) continue
         const duplicateKey = `${metadata.collection}\0${metadata.key}`
@@ -359,9 +413,13 @@ class Compiler implements IAdapterCompiler {
     metadata: IFileMetadata,
     providedSource?: string,
   ): Promise<IDiscoveredDocument> {
+    const gitTime = this.config.derived.lastModified
+      ? this.gitModifiedTimes.get(metadata.file)
+      : undefined
+    const needStat = this.config.derived.lastModified && gitTime === undefined
     const [source, stats] = await Promise.all([
       providedSource ?? readFile(metadata.file, 'utf8'),
-      this.config.derived.lastModified ? stat(metadata.file) : undefined,
+      needStat ? stat(metadata.file) : undefined,
     ])
     return {
       input: {
@@ -370,7 +428,7 @@ class Compiler implements IAdapterCompiler {
         key: metadata.key,
         locale: metadata.locale,
         modifiedAt: this.config.derived.lastModified
-          ? (this.gitModifiedTimes.get(metadata.file) ?? stats?.mtime.toISOString())
+          ? (gitTime ?? stats?.mtime.toISOString())
           : undefined,
         slug: metadata.slug,
         source,
@@ -391,19 +449,65 @@ class Compiler implements IAdapterCompiler {
     return undefined
   }
 
-  private async writeOutputs(): Promise<string[]> {
-    const records = [...this.records.values()].toSorted(compareRecords)
-    const outputs = renderNativeManifests(this.config, records)
-    outputs.push(
-      {
+  private async writeOutputs(incremental?: IIncrementalOutputChange): Promise<string[]> {
+    const canSkipUnchanged = incremental !== undefined && this.outputsInitialized
+    const prev = incremental?.previous
+    const next = incremental?.next
+
+    const manifestsChanged =
+      !canSkipUnchanged ||
+      !prev ||
+      !next ||
+      prev.key !== next.key ||
+      !jsonValuesEqual(prev.projections, next.projections)
+
+    const collectionsChanged =
+      !canSkipUnchanged ||
+      !prev ||
+      !next ||
+      prev.file !== next.file ||
+      prev.collection !== next.collection ||
+      prev.key !== next.key ||
+      prev.locale !== next.locale ||
+      prev.slug !== next.slug ||
+      !jsonValuesEqual(prev.frontmatter, next.frontmatter) ||
+      !jsonValuesEqual(prev.derived, next.derived)
+
+    const indexChanged =
+      !canSkipUnchanged ||
+      !prev ||
+      !next ||
+      prev.cacheKey !== next.cacheKey ||
+      prev.collection !== next.collection ||
+      prev.key !== next.key ||
+      prev.locale !== next.locale ||
+      prev.modifiedAt !== next.modifiedAt ||
+      prev.slug !== next.slug
+
+    if (!manifestsChanged && !collectionsChanged && !indexChanged) {
+      return []
+    }
+
+    this.sortedRecordsCache ??= [...this.records.values()].toSorted(compareRecords)
+    const records = this.sortedRecordsCache
+    const outputs: Array<{ contents: string; path: string }> = []
+    if (manifestsChanged) {
+      outputs.push(...renderNativeManifests(this.config, records))
+    }
+    if (collectionsChanged) {
+      outputs.push({
         contents: generateCollectionModule(this.config, records),
         path: this.generatedCollectionModule,
-      },
-      {
-        contents: generateCollectionTypes(),
+      })
+    }
+    if (!canSkipUnchanged) {
+      outputs.push({
+        contents: GENERATED_COLLECTION_TYPES,
         path: path.join(this.config.generatedDirectory, 'collections.d.mts'),
-      },
-      {
+      })
+    }
+    if (indexChanged) {
+      outputs.push({
         contents: `${JSON.stringify(
           {
             cacheDirectory: this.config.cache.directory,
@@ -428,17 +532,39 @@ class Compiler implements IAdapterCompiler {
           2,
         )}\n`,
         path: path.join(this.config.generatedDirectory, 'index.json'),
-      },
+      })
+    }
+
+    const sortedOutputs = outputs.toSorted((left, right) => left.path.localeCompare(right.path))
+    const writtenFlags = await Promise.all(
+      sortedOutputs.map(async (output) => {
+        if (canSkipUnchanged) {
+          const previous = this.lastWritten.get(output.path)
+          if (previous !== undefined && previous !== output.contents) {
+            await writeAtomicFile(output.path, output.contents)
+            this.lastWritten.set(output.path, output.contents)
+            return true
+          }
+        }
+        const written = await writeIfChanged(output.path, output.contents)
+        this.lastWritten.set(output.path, output.contents)
+        return written
+      }),
     )
+    if (!canSkipUnchanged) {
+      this.outputsInitialized = true
+    }
     const changed: string[] = []
-    for (const output of outputs.toSorted((left, right) => left.path.localeCompare(right.path))) {
-      if (await writeIfChanged(output.path, output.contents)) changed.push(output.path)
+    for (let index = 0; index < sortedOutputs.length; index++) {
+      const output = sortedOutputs[index]
+      if (writtenFlags[index] && output) changed.push(output.path)
     }
     return changed
   }
 
   private replaceRecords(records: IDocumentMetadata[], inputs: INativeDocumentInput[]): void {
     this.records.clear()
+    this.sortedRecordsCache = undefined
     for (const record of records) this.records.set(path.resolve(record.file), record)
     this.sources.clear()
     if (this.retainModules) {
@@ -462,6 +588,32 @@ export async function createAdapterCompiler(
 ): Promise<IAdapterCompiler> {
   const normalized = normalizeConfig(config)
   return new Compiler(normalized, options.retainModules ?? true)
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
+    return false
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false
+    for (let index = 0; index < left.length; index++) {
+      if (!jsonValuesEqual(left[index], right[index])) return false
+    }
+    return true
+  }
+  if (Array.isArray(right)) return false
+  const leftObj = left as Record<string, unknown>
+  const rightObj = right as Record<string, unknown>
+  const leftKeys = Object.keys(leftObj)
+  const rightKeys = Object.keys(rightObj)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(rightObj, key) || !jsonValuesEqual(leftObj[key], rightObj[key])) {
+      return false
+    }
+  }
+  return true
 }
 
 function deriveMetadata(
@@ -498,22 +650,59 @@ function deriveMetadata(
 }
 
 async function walkFiles(directory: string): Promise<string[]> {
-  const files: string[] = []
-  const entries = await readdir(directory, { withFileTypes: true })
-  for (const entry of entries.toSorted((left, right) => left.name.localeCompare(right.name))) {
+  const entries = (await readdir(directory, { withFileTypes: true })).toSorted((left, right) =>
+    left.name.localeCompare(right.name),
+  )
+  const subdirs: Array<{ index: number; promise: Promise<string[]> }> = []
+  const items: Array<string | null> = Array.from({ length: entries.length }, () => null)
+
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]
+    if (!entry) continue
     const file = path.join(directory, entry.name)
-    if (entry.isDirectory()) files.push(...(await walkFiles(file)))
-    else if (entry.isFile()) files.push(file)
+    if (entry.isDirectory()) {
+      subdirs.push({ index, promise: walkFiles(file) })
+    } else if (entry.isFile()) {
+      items[index] = file
+    }
+  }
+
+  const nested = await Promise.all(subdirs.map((sub) => sub.promise))
+  const nestedByIndex = new Map<number, string[]>()
+  for (let index = 0; index < subdirs.length; index++) {
+    const sub = subdirs[index]
+    const list = nested[index]
+    if (sub && list) nestedByIndex.set(sub.index, list)
+  }
+
+  const files: string[] = []
+  for (let index = 0; index < entries.length; index++) {
+    const file = items[index]
+    if (file !== null && file !== undefined) {
+      files.push(file)
+    } else {
+      const nestedFiles = nestedByIndex.get(index)
+      if (nestedFiles) files.push(...nestedFiles)
+    }
   }
   return files
 }
 
 function generateCollectionModule(config: IAmamoMDXConfig, records: IDocumentMetadata[]): string {
   const collections = Object.keys(config.collections).toSorted()
+  const byCollection = new Map<string, IDocumentMetadata[]>()
+  for (const record of records) {
+    let list = byCollection.get(record.collection)
+    if (!list) {
+      list = []
+      byCollection.set(record.collection, list)
+    }
+    list.push(record)
+  }
   const lines = ['export const collections = {']
   for (const collection of collections) {
     lines.push(`  ${JSON.stringify(collection)}: [`)
-    for (const record of records.filter((value) => value.collection === collection)) {
+    for (const record of byCollection.get(collection) ?? []) {
       const specifier = importSpecifier(config.generatedDirectory, record.file)
       const metadata = JSON.stringify({
         derived: record.derived,
@@ -563,16 +752,26 @@ async function writeIfChanged(file: string, contents: string): Promise<boolean> 
   } catch (error) {
     if (!isMissingFile(error)) throw error
   }
-  await mkdir(path.dirname(file), { recursive: true })
+  await writeAtomicFile(file, contents)
+  return true
+}
+
+async function writeAtomicFile(file: string, contents: string): Promise<void> {
+  const directory = path.dirname(file)
   const temporary = path.join(
-    path.dirname(file),
+    directory,
     `.${path.basename(file)}.${process.pid}.${temporaryFileId++}.tmp`,
   )
   let handle: FileHandle | undefined
   try {
-    handle = await open(temporary, 'wx')
+    try {
+      handle = await open(temporary, 'wx')
+    } catch (error) {
+      if (!isMissingFile(error)) throw error
+      await mkdir(directory, { recursive: true })
+      handle = await open(temporary, 'wx')
+    }
     await handle.writeFile(contents)
-    await handle.sync()
     await handle.close()
     handle = undefined
     await rename(temporary, file)
@@ -581,7 +780,6 @@ async function writeIfChanged(file: string, contents: string): Promise<boolean> 
     await rm(temporary, { force: true })
     throw error
   }
-  return true
 }
 
 function compareRecords(left: IDocumentMetadata, right: IDocumentMetadata): number {
@@ -651,13 +849,18 @@ async function gitLastModified(
       { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     )
     const modified = new Map<string, string>()
+    const resolvedCache = new Map<string, string>()
     let commitTime: string | undefined
     for (const rawLine of stdout.split('\n')) {
       const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
       if (line.startsWith('AMAMO_COMMIT:')) {
         commitTime = line.slice('AMAMO_COMMIT:'.length)
       } else if (line && commitTime) {
-        const file = cleanFileId(path.resolve(root, line))
+        let file = resolvedCache.get(line)
+        if (file === undefined) {
+          file = cleanFileId(path.resolve(root, line))
+          resolvedCache.set(line, file)
+        }
         if (wanted.has(file) && !modified.has(file)) modified.set(file, commitTime)
       }
     }

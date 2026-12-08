@@ -1,17 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use markdown::mdast::{
     AttributeContent, AttributeValue, AttributeValueExpression, MdxJsxAttribute,
 };
-use mdxjs::hast::{Element, MdxJsxElement, MdxjsEsm, Node, PropertyValue, Text};
+use mdxjs::hast::{Element, MdxExpression, MdxJsxElement, MdxjsEsm, Node, PropertyValue, Text};
 use serde::Deserialize;
-use serde_json::Value;
 use swc_core::common::{BytePos, DUMMY_SP, Span};
 
 use crate::Diagnostic;
 use crate::config::{MediaMissing, NativeMediaConfig};
+use crate::static_jsx::{CompiledStaticSubtree, compile_static_hast};
 
 #[derive(Debug, Default)]
 pub struct MediaRewrite {
@@ -21,15 +22,49 @@ pub struct MediaRewrite {
     pub synthetic_jsx_spans: Vec<Span>,
 }
 
+/// Batch-scoped shared state for media path resolution: pre-normalized and pre-canonicalized
+/// project root plus a thread-safe canonicalization cache shared across worker threads.
+pub struct MediaBatchCache {
+    pub canonical_root: PathBuf,
+    canonicalize_cache: RwLock<HashMap<PathBuf, Option<PathBuf>>>,
+    pub normalized_root: PathBuf,
+}
+
+impl MediaBatchCache {
+    pub fn new(root: &Path) -> Self {
+        let normalized_root = normalize_path(root);
+        let canonical_root =
+            fs::canonicalize(&normalized_root).unwrap_or_else(|_| normalized_root.clone());
+        Self {
+            canonical_root,
+            canonicalize_cache: RwLock::new(HashMap::new()),
+            normalized_root,
+        }
+    }
+
+    fn canonicalize(&self, target: &Path) -> Option<PathBuf> {
+        if let Ok(cache) = self.canonicalize_cache.read()
+            && let Some(entry) = cache.get(target)
+        {
+            return entry.clone();
+        }
+        let resolved = fs::canonicalize(target).ok();
+        if let Ok(mut cache) = self.canonicalize_cache.write() {
+            cache.insert(target.to_path_buf(), resolved.clone());
+        }
+        resolved
+    }
+}
+
 struct MediaContext<'a> {
     bindings: HashMap<String, String>,
+    cache: &'a MediaBatchCache,
     config: &'a NativeMediaConfig,
     dependencies: Vec<PathBuf>,
     missing_dependencies: Vec<PathBuf>,
     diagnostics: Vec<Diagnostic>,
     file: &'a Path,
     imports: Vec<(String, String)>,
-    root: &'a Path,
     synthetic_jsx_spans: Vec<Span>,
 }
 
@@ -42,10 +77,26 @@ pub struct HighlightReplacement {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HighlightMapping {
+    pub block_id: usize,
+    pub document_id: String,
+    pub hast_index: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HighlightWire {
     block_id: usize,
     document_id: String,
     hast: HastWire,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum WirePropValue {
+    Bool(bool),
+    String(String),
+    Array(Vec<String>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,11 +107,66 @@ enum HastWire {
     #[serde(rename = "element", rename_all = "camelCase")]
     Element {
         children: Vec<HastWire>,
-        properties: serde_json::Map<String, Value>,
+        properties: BTreeMap<String, WirePropValue>,
         tag_name: String,
     },
     #[serde(rename = "text")]
     Text { value: String },
+}
+
+fn decode_wire_root(hast: HastWire) -> Result<Node, Vec<Diagnostic>> {
+    let HastWire::Root { mut children } = hast else {
+        return Err(vec![Diagnostic::error(
+            "AMAMO_SHIKI_INVALID_HAST",
+            None,
+            "Highlighted HAST must have a root node",
+        )]);
+    };
+    if children.len() != 1 {
+        return Err(vec![Diagnostic::error(
+            "AMAMO_SHIKI_INVALID_HAST",
+            None,
+            "Highlighted HAST root must contain one pre element",
+        )]);
+    }
+    let node = wire_node(children.pop().expect("length checked"))?;
+    if !matches!(&node, Node::Element(element) if element.tag_name == "pre") {
+        return Err(vec![Diagnostic::error(
+            "AMAMO_SHIKI_INVALID_HAST",
+            None,
+            "Highlighted HAST root child must be a pre element",
+        )]);
+    }
+    Ok(node)
+}
+
+pub(crate) fn decode_unique_hasts_compiled(
+    json: &str,
+) -> Result<Vec<Arc<CompiledStaticSubtree>>, Vec<Diagnostic>> {
+    let wires = serde_json::from_str::<Vec<HastWire>>(json).map_err(|error| {
+        vec![Diagnostic::error(
+            "AMAMO_SHIKI_INVALID_HAST",
+            None,
+            format!("Could not decode highlighted HAST: {error}"),
+        )]
+    })?;
+    wires
+        .into_iter()
+        .map(|wire| {
+            let node = decode_wire_root(wire)?;
+            Ok(Arc::new(compile_static_hast(&node)))
+        })
+        .collect()
+}
+
+pub fn decode_highlight_mappings(json: &str) -> Result<Vec<HighlightMapping>, Vec<Diagnostic>> {
+    serde_json::from_str::<Vec<HighlightMapping>>(json).map_err(|error| {
+        vec![Diagnostic::error(
+            "AMAMO_SHIKI_INVALID_HAST",
+            None,
+            format!("Could not decode highlighted HAST mappings: {error}"),
+        )]
+    })
 }
 
 pub fn decode_highlights(json: &str) -> Result<Vec<HighlightReplacement>, Vec<Diagnostic>> {
@@ -74,28 +180,7 @@ pub fn decode_highlights(json: &str) -> Result<Vec<HighlightReplacement>, Vec<Di
     wires
         .into_iter()
         .map(|wire| {
-            let HastWire::Root { mut children } = wire.hast else {
-                return Err(vec![Diagnostic::error(
-                    "AMAMO_SHIKI_INVALID_HAST",
-                    None,
-                    "Highlighted HAST must have a root node",
-                )]);
-            };
-            if children.len() != 1 {
-                return Err(vec![Diagnostic::error(
-                    "AMAMO_SHIKI_INVALID_HAST",
-                    None,
-                    "Highlighted HAST root must contain one pre element",
-                )]);
-            }
-            let node = wire_node(children.pop().expect("length checked"))?;
-            if !matches!(&node, Node::Element(element) if element.tag_name == "pre") {
-                return Err(vec![Diagnostic::error(
-                    "AMAMO_SHIKI_INVALID_HAST",
-                    None,
-                    "Highlighted HAST root child must be a pre element",
-                )]);
-            }
+            let node = decode_wire_root(wire.hast)?;
             Ok(HighlightReplacement {
                 block_id: wire.block_id,
                 document_id: wire.document_id,
@@ -105,9 +190,27 @@ pub fn decode_highlights(json: &str) -> Result<Vec<HighlightReplacement>, Vec<Di
         .collect()
 }
 
-pub fn inject_highlights(tree: &mut Node, replacements: &HashMap<usize, Node>) -> usize {
+pub fn inject_highlights_owned(tree: &mut Node, replacements: &mut HashMap<usize, Node>) -> usize {
     let mut block_id = 0;
-    replace_code_blocks(tree, replacements, &mut block_id)
+    replace_code_blocks_owned(tree, replacements, &mut block_id)
+}
+
+pub(crate) fn inject_highlights_static(
+    tree: &mut Node,
+    static_subtrees: &mut Vec<Arc<CompiledStaticSubtree>>,
+    unique_subtrees: &[Arc<CompiledStaticSubtree>],
+    block_indices: &HashMap<usize, usize>,
+    sentinel_prefix: &str,
+) -> usize {
+    let mut block_id = 0;
+    replace_code_blocks_static(
+        tree,
+        static_subtrees,
+        unique_subtrees,
+        block_indices,
+        sentinel_prefix,
+        &mut block_id,
+    )
 }
 
 pub fn remove_table_line_breaks(node: &mut Node) {
@@ -130,40 +233,53 @@ pub fn remove_table_line_breaks(node: &mut Node) {
 }
 
 pub fn rewrite_document_anchors(tree: &mut Node, document_id: &str) {
-    let namespace = blake3::hash(document_id.as_bytes()).to_hex().to_string();
-    rewrite_footnote_anchors(tree, &namespace, false);
+    let mut namespace: Option<String> = None;
+    rewrite_footnote_anchors(tree, document_id, &mut namespace, false);
 }
 
-fn rewrite_footnote_anchors(node: &mut Node, namespace: &str, inside_footnotes: bool) {
+fn resolve_namespace<'a>(document_id: &str, cache: &'a mut Option<String>) -> &'a str {
+    cache.get_or_insert_with(|| blake3::hash(document_id.as_bytes()).to_hex().to_string())
+}
+
+fn rewrite_footnote_anchors(
+    node: &mut Node,
+    document_id: &str,
+    namespace: &mut Option<String>,
+    inside_footnotes: bool,
+) {
     let mut child_is_inside_footnotes = inside_footnotes;
     if let Node::Element(element) = node {
         child_is_inside_footnotes |=
             element.tag_name == "section" && has_boolean_property(element, "dataFootnotes");
 
         if element.tag_name == "a" && has_boolean_property(element, "dataFootnoteRef") {
-            namespace_property(element, "href", "#fn-", "#fn-", namespace);
-            namespace_property(element, "id", "fnref-", "fnref-", namespace);
+            let ns = resolve_namespace(document_id, namespace);
+            namespace_property(element, "href", "#fn-", "#fn-", ns);
+            namespace_property(element, "id", "fnref-", "fnref-", ns);
             if let Some(value) = string_property_mut(element, "ariaDescribedBy")
                 && value == "footnote-label"
             {
-                *value = format!("footnote-label-{namespace}");
+                *value = format!("footnote-label-{ns}");
             }
         } else if element.tag_name == "a" && has_boolean_property(element, "dataFootnoteBackref") {
-            namespace_property(element, "href", "#fnref-", "#fnref-", namespace);
+            let ns = resolve_namespace(document_id, namespace);
+            namespace_property(element, "href", "#fnref-", "#fnref-", ns);
         } else if child_is_inside_footnotes && element.tag_name == "h2" {
             if let Some(value) = string_property_mut(element, "id")
                 && value == "footnote-label"
             {
-                *value = format!("footnote-label-{namespace}");
+                let ns = resolve_namespace(document_id, namespace);
+                *value = format!("footnote-label-{ns}");
             }
         } else if child_is_inside_footnotes && element.tag_name == "li" {
-            namespace_property(element, "id", "#fn-", "fn-", namespace);
+            let ns = resolve_namespace(document_id, namespace);
+            namespace_property(element, "id", "#fn-", "fn-", ns);
         }
     }
 
     if let Some(children) = node.children_mut() {
         for child in children {
-            rewrite_footnote_anchors(child, namespace, child_is_inside_footnotes);
+            rewrite_footnote_anchors(child, document_id, namespace, child_is_inside_footnotes);
         }
     }
 }
@@ -215,71 +331,51 @@ fn wire_node(wire: HastWire) -> Result<Node, Vec<Diagnostic>> {
             properties,
             tag_name,
         } => {
-            let properties = properties
-                .into_iter()
-                .map(|(name, value)| wire_property(name, value))
-                .collect::<Result<Vec<_>, _>>()?;
-            let children = children
-                .into_iter()
-                .map(wire_node)
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut converted_props = Vec::with_capacity(properties.len());
+            for (name, value) in properties {
+                converted_props.push(wire_property(name, value));
+            }
+            let mut converted_children = Vec::with_capacity(children.len());
+            for child in children {
+                converted_children.push(wire_node(child)?);
+            }
             Ok(Node::Element(Element {
                 tag_name,
-                properties,
-                children,
+                properties: converted_props,
+                children: converted_children,
                 position: None,
             }))
         }
     }
 }
 
-fn wire_property(name: String, value: Value) -> Result<(String, PropertyValue), Vec<Diagnostic>> {
+fn wire_property(name: String, value: WirePropValue) -> (String, PropertyValue) {
     let name = match name.as_str() {
         "class" => "className".into(),
         "tabindex" => "tabIndex".into(),
         _ => name,
     };
     let value = match value {
-        Value::Bool(value) => PropertyValue::Boolean(value),
-        Value::String(value) if name == "className" => {
+        WirePropValue::Bool(value) => PropertyValue::Boolean(value),
+        WirePropValue::String(value) if name == "className" => {
             PropertyValue::SpaceSeparated(value.split_whitespace().map(str::to_owned).collect())
         }
-        Value::String(value) => PropertyValue::String(value),
-        Value::Array(values) => PropertyValue::SpaceSeparated(
-            values
-                .into_iter()
-                .map(|value| {
-                    value.as_str().map(str::to_owned).ok_or_else(|| {
-                        vec![Diagnostic::error(
-                            "AMAMO_SHIKI_INVALID_HAST",
-                            None,
-                            "Highlighted HAST property arrays must contain strings",
-                        )]
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        _ => {
-            return Err(vec![Diagnostic::error(
-                "AMAMO_SHIKI_INVALID_HAST",
-                None,
-                "Highlighted HAST properties must be strings, booleans, or string arrays",
-            )]);
-        }
+        WirePropValue::String(value) => PropertyValue::String(value),
+        WirePropValue::Array(values) => PropertyValue::SpaceSeparated(values),
     };
-    Ok((name, value))
+    (name, value)
 }
 
-fn replace_code_blocks(
+fn replace_code_blocks_owned(
     node: &mut Node,
-    replacements: &HashMap<usize, Node>,
+    replacements: &mut HashMap<usize, Node>,
     block_id: &mut usize,
 ) -> usize {
     if is_code_block(node) {
         let current = *block_id;
         *block_id += 1;
-        if let Some(replacement) = replacements.get(&current) {
-            *node = replacement.clone();
+        if let Some(replacement) = replacements.remove(&current) {
+            *node = replacement;
             return 1;
         }
         return 0;
@@ -287,7 +383,49 @@ fn replace_code_blocks(
     node.children_mut().map_or(0, |children| {
         children
             .iter_mut()
-            .map(|child| replace_code_blocks(child, replacements, block_id))
+            .map(|child| replace_code_blocks_owned(child, replacements, block_id))
+            .sum()
+    })
+}
+
+fn replace_code_blocks_static(
+    node: &mut Node,
+    static_subtrees: &mut Vec<Arc<CompiledStaticSubtree>>,
+    unique_subtrees: &[Arc<CompiledStaticSubtree>],
+    block_indices: &HashMap<usize, usize>,
+    sentinel_prefix: &str,
+    block_id: &mut usize,
+) -> usize {
+    if is_code_block(node) {
+        let current = *block_id;
+        *block_id += 1;
+        if let Some(&hast_index) = block_indices.get(&current)
+            && let Some(compiled) = unique_subtrees.get(hast_index)
+        {
+            let id = static_subtrees.len();
+            static_subtrees.push(Arc::clone(compiled));
+            *node = Node::MdxExpression(MdxExpression {
+                value: format!("{sentinel_prefix}{id}__"),
+                position: None,
+                stops: Vec::new(),
+            });
+            return 1;
+        }
+        return 0;
+    }
+    node.children_mut().map_or(0, |children| {
+        children
+            .iter_mut()
+            .map(|child| {
+                replace_code_blocks_static(
+                    child,
+                    static_subtrees,
+                    unique_subtrees,
+                    block_indices,
+                    sentinel_prefix,
+                    block_id,
+                )
+            })
             .sum()
     })
 }
@@ -324,17 +462,29 @@ pub fn rewrite_media(
     if !config.enabled {
         return Ok(MediaRewrite::default());
     }
+    let cache = MediaBatchCache::new(root);
+    rewrite_media_with_cache(tree, &cache, file, config)
+}
 
-    let normalized_root = normalize_path(root);
+pub fn rewrite_media_with_cache(
+    tree: &mut Node,
+    cache: &MediaBatchCache,
+    file: &Path,
+    config: &NativeMediaConfig,
+) -> Result<MediaRewrite, Vec<Diagnostic>> {
+    if !config.enabled {
+        return Ok(MediaRewrite::default());
+    }
+
     let mut context = MediaContext {
         bindings: HashMap::new(),
+        cache,
         config,
         dependencies: vec![],
         missing_dependencies: vec![],
         diagnostics: vec![],
         file,
         imports: vec![],
-        root: &normalized_root,
         synthetic_jsx_spans: vec![],
     };
     rewrite_node(tree, &mut context)?;
@@ -380,7 +530,7 @@ fn rewrite_node(node: &mut Node, context: &mut MediaContext<'_>) -> Result<(), V
     let Node::Element(element) = node else {
         return Ok(());
     };
-    let Some(media_attributes) = context.config.attributes.get(&element.tag_name).cloned() else {
+    let Some(media_attributes) = context.config.attributes.get(&element.tag_name) else {
         return Ok(());
     };
 
@@ -388,7 +538,7 @@ fn rewrite_node(node: &mut Node, context: &mut MediaContext<'_>) -> Result<(), V
     let mut attributes = Vec::with_capacity(element.properties.len());
     for (name, value) in &element.properties {
         let lower_name = name.to_ascii_lowercase();
-        if media_attributes.contains(&lower_name)
+        if media_attributes.iter().any(|attr| attr == &lower_name)
             && let PropertyValue::String(url) = value
         {
             let expression = if lower_name == "srcset" {
@@ -450,7 +600,7 @@ fn rewrite_url(
     let file_part = url.split(['?', '#']).next().unwrap_or(url);
     let parent = context.file.parent().unwrap_or_else(|| Path::new("."));
     let target = normalize_path(&parent.join(file_part));
-    if !target.starts_with(context.root) {
+    if !target.starts_with(&context.cache.normalized_root) {
         return Err(vec![Diagnostic::error(
             "AMAMO_MEDIA_OUTSIDE_ROOT",
             context.file.to_str(),
@@ -458,11 +608,9 @@ fn rewrite_url(
         )]);
     }
 
-    let dependency = match fs::canonicalize(&target) {
-        Ok(canonical_target) => {
-            let canonical_root =
-                fs::canonicalize(context.root).unwrap_or_else(|_| context.root.to_path_buf());
-            if !canonical_target.starts_with(canonical_root) {
+    let dependency = match context.cache.canonicalize(&target) {
+        Some(canonical_target) => {
+            if !canonical_target.starts_with(&context.cache.canonical_root) {
                 return Err(vec![Diagnostic::error(
                     "AMAMO_MEDIA_OUTSIDE_ROOT",
                     context.file.to_str(),
@@ -471,7 +619,7 @@ fn rewrite_url(
             }
             canonical_target
         }
-        Err(_) if context.config.missing == MediaMissing::Warn => {
+        None if context.config.missing == MediaMissing::Warn => {
             if !context.missing_dependencies.contains(&target) {
                 context.missing_dependencies.push(target);
             }
@@ -482,7 +630,7 @@ fn rewrite_url(
             ));
             return Ok(None);
         }
-        Err(_) => {
+        None => {
             return Err(vec![Diagnostic::error(
                 "AMAMO_MEDIA_MISSING",
                 context.file.to_str(),

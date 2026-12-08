@@ -199,11 +199,22 @@ pub fn apply(tree: &mut HastNode, definitions: &HashMap<String, String>, source:
             .cmp(&Reverse(b.0.len()))
             .then_with(|| a.0.cmp(b.0))
     });
+    let mut first_bytes = [false; 256];
+    for &(term, _) in &entries {
+        if let Some(&first) = term.as_bytes().first() {
+            first_bytes[usize::from(first)] = true;
+        }
+    }
 
-    apply_inner(tree, &entries, source);
+    apply_inner(tree, &entries, &first_bytes, source);
 }
 
-fn apply_inner(node: &mut HastNode, entries: &[(&str, &str)], source: &str) {
+fn apply_inner(
+    node: &mut HastNode,
+    entries: &[(&str, &str)],
+    first_bytes: &[bool; 256],
+    source: &str,
+) {
     if is_protected_hast_container(node)
         || matches!(node, HastNode::Element(element) if element.tag_name == "abbr")
     {
@@ -213,79 +224,118 @@ fn apply_inner(node: &mut HastNode, entries: &[(&str, &str)], source: &str) {
         return;
     };
 
+    // Fast path: check if any direct text child even contains a candidate first byte.
+    let has_candidate = children.iter().any(|child| {
+        matches!(
+            child,
+            HastNode::Text(text)
+                if text
+                    .value
+                    .as_bytes()
+                    .iter()
+                    .any(|&b| first_bytes[usize::from(b)])
+        )
+    });
+
+    if !has_candidate {
+        for child in children.iter_mut() {
+            apply_inner(child, entries, first_bytes, source);
+        }
+        return;
+    }
+
+    // Precompute sibling boundary characters for text children before moving children out,
+    // eliminating expensive deep clones of non-text sibling subtrees.
+    let sibling_bounds: Vec<(Option<char>, Option<char>)> = children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| {
+            if matches!(child, HastNode::Text(_)) {
+                (
+                    prev_sibling_last_char(children, index),
+                    next_sibling_first_char(children, index),
+                )
+            } else {
+                (None, None)
+            }
+        })
+        .collect();
+
     let taken = std::mem::take(children);
     let mut rebuilt = Vec::with_capacity(taken.len());
 
-    for (index, child) in taken.iter().enumerate() {
-        let HastNode::Text(text) = child else {
-            let mut cloned = child.clone();
-            apply_inner(&mut cloned, entries, source);
-            rebuilt.push(cloned);
-            continue;
-        };
-        let prev_sibling_char = prev_sibling_last_char(&taken, index);
-        let next_sibling_char = next_sibling_first_char(&taken, index);
-        replace_in_text(
-            text,
-            prev_sibling_char,
-            next_sibling_char,
-            entries,
-            source,
-            &mut rebuilt,
-        );
+    for (mut child, (prev_sibling_char, next_sibling_char)) in taken.into_iter().zip(sibling_bounds)
+    {
+        if let HastNode::Text(text) = child {
+            replace_in_text(
+                text,
+                prev_sibling_char,
+                next_sibling_char,
+                entries,
+                first_bytes,
+                source,
+                &mut rebuilt,
+            );
+        } else {
+            apply_inner(&mut child, entries, first_bytes, source);
+            rebuilt.push(child);
+        }
     }
 
     *children = rebuilt;
 }
 
 fn replace_in_text(
-    text: &HastText,
+    text: HastText,
     prev_sibling_char: Option<char>,
     next_sibling_char: Option<char>,
     entries: &[(&str, &str)],
+    first_bytes: &[bool; 256],
     source: &str,
     out: &mut Vec<HastNode>,
 ) {
-    let value = &text.value;
-    if value.is_empty() {
-        out.push(HastNode::Text(text.clone()));
+    let value = text.value.as_str();
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || !bytes.iter().any(|&b| first_bytes[usize::from(b)]) {
+        out.push(HastNode::Text(text));
         return;
     }
 
-    let alignment = align_text(value, text.position.as_ref(), source);
+    let mut alignment: Option<Option<crate::escape::TextAlignment>> = None;
     let mut cursor = 0usize;
     let mut scan = 0usize;
     let mut matched_any = false;
 
-    while scan < value.len() {
+    while scan < bytes.len() {
         let mut found: Option<(&str, &str)> = None;
-        for &(term, title) in entries {
-            if !value[scan..].starts_with(term) {
-                continue;
+        if first_bytes[usize::from(bytes[scan])] {
+            for &(term, title) in entries {
+                if !value[scan..].starts_with(term) {
+                    continue;
+                }
+                if !boundaries_ok(
+                    value,
+                    scan,
+                    scan + term.len(),
+                    term,
+                    prev_sibling_char,
+                    next_sibling_char,
+                ) {
+                    continue;
+                }
+                found = Some((term, title));
+                break;
             }
-            if !boundaries_ok(
-                value,
-                scan,
-                scan + term.len(),
-                term,
-                prev_sibling_char,
-                next_sibling_char,
-            ) {
-                continue;
-            }
-            found = Some((term, title));
-            break;
         }
 
         if let Some((term, title)) = found {
             matched_any = true;
+            let align_ref = alignment
+                .get_or_insert_with(|| align_text(value, text.position.as_ref(), source))
+                .as_ref();
             if scan > cursor {
                 out.push(HastNode::Text(slice_hast_text(
-                    text,
-                    cursor,
-                    scan,
-                    source,
-                    alignment.as_ref(),
+                    &text, cursor, scan, source, align_ref,
                 )));
             }
             out.push(HastNode::Element(Element {
@@ -299,6 +349,8 @@ fn replace_in_text(
             }));
             scan += term.len();
             cursor = scan;
+        } else if bytes[scan] < 0x80 {
+            scan += 1;
         } else if let Some(ch) = value[scan..].chars().next() {
             scan += ch.len_utf8();
         } else {
@@ -307,14 +359,17 @@ fn replace_in_text(
     }
 
     if !matched_any {
-        out.push(HastNode::Text(text.clone()));
+        out.push(HastNode::Text(text));
     } else if cursor < value.len() {
+        let align_ref = alignment
+            .get_or_insert_with(|| align_text(value, text.position.as_ref(), source))
+            .as_ref();
         out.push(HastNode::Text(slice_hast_text(
-            text,
+            &text,
             cursor,
             value.len(),
             source,
-            alignment.as_ref(),
+            align_ref,
         )));
     }
 }
