@@ -28,6 +28,7 @@ use napi::bindgen_prelude::{Error, Result, Status};
 use napi_derive::napi;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::cache::{
     CacheKeyPrefix, prune as prune_cache_entries, read_document as read_cached_document,
@@ -35,12 +36,12 @@ use crate::cache::{
 };
 use crate::config::{NativeCacheConfig, NativeConfig, NativeMdxConfig, compile_validator};
 use crate::document::{
-    ParsedFrontmatter, PreparedMdx, finish_mdx, parse_frontmatter_with_validator,
+    ParsedFrontmatter, PrepareOptions, PreparedMdx, finish_mdx, parse_frontmatter_with_validator,
     prepare_mdx_with_context,
 };
 use crate::hast::{
-    MediaBatchCache, decode_highlight_mappings, decode_highlights, decode_unique_hasts_compiled,
-    inject_highlights_owned, inject_highlights_static,
+    MediaBatchCache, decode_highlight_mappings, decode_unique_hasts_compiled,
+    inject_highlights_static,
 };
 use crate::manifest::{
     ManifestRecord, project_document, render_manifests as render_manifest_outputs,
@@ -114,14 +115,16 @@ struct DocumentInput {
     locale: Option<String>,
     #[serde(default)]
     slug: Option<String>,
-    source: String,
+    source: Option<String>,
     modified_at: Option<String>,
 }
 
 struct PendingDocument {
+    loader_digest: [u8; 32],
     cache_key: String,
     cache_warning: Option<Diagnostic>,
     derived: Value,
+    hash: String,
     input: DocumentInput,
     parsed: ParsedFrontmatter,
     prepared: PreparedMdx,
@@ -290,9 +293,7 @@ impl PreparedDocument {
                     key: document.input.key,
                     locale: document.input.locale,
                     file: document.input.file,
-                    hash: blake3::hash(document.input.source.as_bytes())
-                        .to_hex()
-                        .to_string(),
+                    hash: document.hash,
                     cache_key: document.cache_key,
                     frontmatter: document.parsed.frontmatter,
                     derived: document.derived,
@@ -326,6 +327,7 @@ pub struct FinishBatchResult {
 pub struct PreparedBatch {
     cache: NativeCacheConfig,
     documents: Vec<PreparedDocument>,
+    include_modules: bool,
     mdx: NativeMdxConfig,
 }
 
@@ -346,97 +348,14 @@ impl PreparedBatch {
     }
 
     #[napi]
-    pub fn take_metadata_json(&mut self) -> Result<String> {
-        let metadata = std::mem::take(&mut self.documents)
-            .into_iter()
-            .map(PreparedDocument::into_metadata)
-            .collect::<Vec<_>>();
-        serde_json::to_string(&metadata).map_err(|error| {
-            Error::new(
-                Status::GenericFailure,
-                format!("AMAMO_NATIVE_SERIALIZE: {error}"),
-            )
-        })
-    }
-
-    #[napi]
-    pub fn finish(&mut self, highlights_json: String) -> Result<String> {
-        let highlights = decode_highlights(&highlights_json).map_err(diagnostic_error)?;
-        let expected = self.expected_code_blocks();
-        let mut per_doc: HashMap<String, HashMap<usize, mdxjs::hast::Node>> = HashMap::new();
-        let mut seen_count = 0usize;
-        for highlight in highlights {
-            let key = (highlight.document_id.clone(), highlight.block_id);
-            if !expected.contains(&key)
-                || per_doc
-                    .entry(highlight.document_id)
-                    .or_default()
-                    .insert(highlight.block_id, highlight.node)
-                    .is_some()
-            {
-                return Err(diagnostic_error(vec![Diagnostic::error(
-                    "AMAMO_SHIKI_INVALID_HAST",
-                    None,
-                    "Highlighted HAST contains an unknown or duplicate code block",
-                )]));
-            }
-            seen_count += 1;
-        }
-        if seen_count != expected.len() {
-            return Err(diagnostic_error(vec![Diagnostic::error(
-                "AMAMO_SHIKI_INVALID_HAST",
-                None,
-                "Highlighted HAST is missing one or more code blocks",
-            )]));
-        }
-
-        let mdx = self.mdx.clone();
-        let cache = self.cache.clone();
-        let documents = std::mem::take(&mut self.documents);
-        let work_items: Vec<(PreparedDocument, HashMap<usize, mdxjs::hast::Node>)> = documents
-            .into_iter()
-            .map(|doc| {
-                let local = match &doc {
-                    PreparedDocument::Cached(_) => HashMap::new(),
-                    PreparedDocument::Pending(pending) => {
-                        let document_id =
-                            format!("{}/{}", pending.input.collection, pending.input.key);
-                        per_doc.remove(&document_id).unwrap_or_default()
-                    }
-                };
-                (doc, local)
-            })
-            .collect();
-
-        let records = parallel_map_owned(work_items, |(document, mut local_replacements)| {
-            finish_single_document(document, &mdx, &cache, |prepared| {
-                let expected_len = local_replacements.len();
-                let injected = inject_highlights_owned(&mut prepared.tree, &mut local_replacements);
-                injected == expected_len
-            })
-        })
-        .map_err(diagnostic_error)?;
-
-        serde_json::to_string(&records).map_err(|error| {
-            Error::new(
-                Status::GenericFailure,
-                format!("AMAMO_NATIVE_SERIALIZE: {error}"),
-            )
-        })
-    }
-
-    #[napi]
     pub fn finish_packed(
         &mut self,
-        unique_hasts_json: String,
+        unique_hasts_json: Vec<String>,
         mappings_json: String,
-        include_modules: bool,
     ) -> Result<FinishBatchResult> {
-        let unique_subtrees = if unique_hasts_json.is_empty() || unique_hasts_json == "[]" {
-            Vec::new()
-        } else {
-            decode_unique_hasts_compiled(&unique_hasts_json).map_err(diagnostic_error)?
-        };
+        let include_modules = self.include_modules;
+        let unique_subtrees =
+            decode_unique_hasts_compiled(unique_hasts_json).map_err(diagnostic_error)?;
         let mappings = if mappings_json.is_empty() || mappings_json == "[]" {
             Vec::new()
         } else {
@@ -507,6 +426,12 @@ impl PreparedBatch {
                 );
                 injected == block_indices.len()
             })
+            .map(|mut record| {
+                if !include_modules {
+                    record.module = String::new();
+                }
+                record
+            })
         })
         .map_err(diagnostic_error)?;
 
@@ -567,9 +492,6 @@ fn finish_single_document(
             "Highlighted HAST does not match the document code blocks",
         )]);
     }
-    let hash = blake3::hash(document.input.source.as_bytes())
-        .to_hex()
-        .to_string();
     let dependencies = document
         .prepared
         .dependencies
@@ -593,7 +515,7 @@ fn finish_single_document(
         locale: document.input.locale,
         file: document.input.file,
         cache_key: document.cache_key.clone(),
-        hash,
+        hash: document.hash,
         frontmatter: document.parsed.frontmatter,
         derived: document.derived,
         dependencies,
@@ -605,7 +527,12 @@ fn finish_single_document(
         modified_at: document.input.modified_at,
     };
     if cache.enabled {
-        write_cached_document(Path::new(&cache.directory), &document.cache_key, &record)?;
+        write_cached_document(
+            Path::new(&cache.directory),
+            &document.cache_key,
+            &record,
+            &document.loader_digest,
+        )?;
     }
     if let Some(warning) = document.cache_warning {
         record.diagnostics.push(warning);
@@ -634,35 +561,87 @@ impl PathExistsCache {
 }
 
 #[napi]
-pub fn prepare_batch(config_json: String, inputs_json: String) -> Result<PreparedBatch> {
-    prepare_batch_inner(&config_json, &inputs_json, true)
+pub fn prepare_batch(
+    config_json: String,
+    inputs_json: String,
+    include_modules: bool,
+) -> Result<PreparedBatch> {
+    let (config, documents) =
+        prepare_documents(&config_json, &inputs_json, false, |mut document| {
+            // Validate cached modules even for a production build that only needs metadata.
+            if !include_modules && let PreparedDocument::Cached(record) = &mut document {
+                record.module = String::new();
+            }
+            document
+        })?;
+    Ok(PreparedBatch {
+        cache: config.cache,
+        documents,
+        include_modules,
+        mdx: config.mdx,
+    })
 }
 
 #[napi]
-pub fn prepare_metadata_batch(config_json: String, inputs_json: String) -> Result<PreparedBatch> {
-    prepare_batch_inner(&config_json, &inputs_json, false)
+pub fn scan_documents(config_json: String, inputs_json: String) -> Result<String> {
+    // Drop each tree on its worker instead of retaining the whole corpus until serialization.
+    let (_, metadata) = prepare_documents(
+        &config_json,
+        &inputs_json,
+        true,
+        PreparedDocument::into_metadata,
+    )?;
+    serde_json::to_string(&metadata).map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("AMAMO_NATIVE_SERIALIZE: {error}"),
+        )
+    })
 }
 
-fn prepare_batch_inner(
+fn prepare_documents<T: Send>(
     config_json: &str,
     inputs_json: &str,
-    load_cached_modules: bool,
-) -> Result<PreparedBatch> {
+    metadata_only: bool,
+    consume: impl Fn(PreparedDocument) -> T + Sync,
+) -> Result<(NativeConfig, Vec<T>)> {
     let config: NativeConfig = decode_json(config_json, "configuration")?;
     let inputs: Vec<DocumentInput> = decode_json(inputs_json, "document inputs")?;
 
     let key_prefix = CacheKeyPrefix::new(config_json, "module");
-    let media_cache = MediaBatchCache::new(Path::new(&config.root));
+    let config_fingerprint = Sha256::digest(config_json);
+    let media_cache = std::sync::OnceLock::new();
     let math_context = MathBatchContext::new();
     let exists_cache = PathExistsCache::default();
     let validators: RwLock<HashMap<String, Arc<Validator>>> = RwLock::new(HashMap::new());
     let cache_dir = Path::new(&config.cache.directory);
 
-    let documents = parallel_map_owned(inputs, |input| {
-        let entry_key = key_prefix.key(&input.file, &input.source, input.modified_at.as_deref());
+    let documents = parallel_map_owned(inputs, |mut input| {
+        // Adapters that retain no sources can read directly here, avoiding a full
+        // corpus round trip through V8 strings and JSON.
+        let source = if let Some(source) = input.source.take() {
+            source
+        } else {
+            let bytes = std::fs::read(&input.file).map_err(|error| {
+                vec![Diagnostic::error(
+                    "AMAMO_SOURCE_READ",
+                    Some(&input.file),
+                    format!("Could not read {}: {error}", input.file),
+                )]
+            })?;
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+        };
+        let entry_key = key_prefix.key(&input.file, &source, input.modified_at.as_deref());
+        let loader_digest = if config.cache.enabled {
+            cache::loader_digest(&config_fingerprint, &source)
+        } else {
+            [0; 32]
+        };
         let mut cache_warning = None;
         if config.cache.enabled {
-            let cache_read = read_cached_document(cache_dir, &entry_key, load_cached_modules)?;
+            let cache_read =
+                read_cached_document(cache_dir, &entry_key, !metadata_only, &loader_digest)?;
             cache_warning = cache_read.diagnostic;
             if let Some(mut record) = cache_read.record {
                 if record.cache_key == entry_key
@@ -678,7 +657,7 @@ fn prepare_batch_inner(
                 {
                     record.cached = true;
                     record.modified_at = input.modified_at;
-                    return Ok(PreparedDocument::Cached(Box::new(record)));
+                    return Ok(consume(PreparedDocument::Cached(Box::new(record))));
                 }
                 remove_cache(cache_dir, &entry_key)?;
             }
@@ -698,15 +677,19 @@ fn prepare_batch_inner(
             &collection.schema,
         )?;
         let parsed =
-            parse_frontmatter_with_validator(&input.file, &input.source, collection, &validator)?;
+            parse_frontmatter_with_validator(&input.file, &source, collection, &validator)?;
         let document_id = format!("{}/{}", input.collection, input.key);
         let prepared = prepare_mdx_with_context(
             &document_id,
             &input.file,
             &parsed.body,
             &config.mdx,
-            config.highlight.enabled,
-            &media_cache,
+            PrepareOptions {
+                highlight: config.highlight.enabled,
+                metadata_only,
+                reading_time: config.derived.reading_time,
+            },
+            media_cache.get_or_init(|| MediaBatchCache::new(Path::new(&config.root))),
             &config.media,
             &math_context,
         )?;
@@ -737,23 +720,22 @@ fn prepare_batch_inner(
             &parsed.frontmatter,
             &derived,
         )?;
-        Ok(PreparedDocument::Pending(Box::new(PendingDocument {
+        let pending = PendingDocument {
+            loader_digest,
             cache_key: entry_key,
             cache_warning,
             derived,
+            hash: blake3::hash(source.as_bytes()).to_hex().to_string(),
             input,
             parsed,
             prepared,
             projections,
-        })))
+        };
+        Ok(consume(PreparedDocument::Pending(Box::new(pending))))
     })
     .map_err(diagnostic_error)?;
 
-    Ok(PreparedBatch {
-        cache: config.cache,
-        documents,
-        mdx: config.mdx,
-    })
+    Ok((config, documents))
 }
 
 fn get_or_compile_validator(

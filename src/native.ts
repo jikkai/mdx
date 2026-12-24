@@ -29,7 +29,7 @@ export interface INativeDocumentInput {
   locale?: string
   modifiedAt?: string
   slug?: string
-  source: string
+  source?: string
 }
 
 export interface ICodeBlock {
@@ -54,7 +54,7 @@ export interface IHighlightMapping {
 
 export interface IPackedHighlights {
   mappings: IHighlightMapping[]
-  uniqueHasts: JsonValue[]
+  uniqueHasts: string[]
 }
 
 export interface IDocumentMetadata {
@@ -91,18 +91,16 @@ interface INativeFinishBatchResult {
 
 interface INativePreparedBatch {
   readonly codeBlocksJson: string
-  finish(highlightsJson: string): string
-  finishPacked(
-    uniqueHastsJson: string,
-    mappingsJson: string,
-    includeModules: boolean,
-  ): INativeFinishBatchResult
-  takeMetadataJson(): string
+  finishPacked(uniqueHastsJson: string[], mappingsJson: string): INativeFinishBatchResult
 }
 
 interface INativeBinding {
-  prepareBatch(configJson: string, inputsJson: string): INativePreparedBatch
-  prepareMetadataBatch(configJson: string, inputsJson: string): INativePreparedBatch
+  prepareBatch(
+    configJson: string,
+    inputsJson: string,
+    includeModules: boolean,
+  ): INativePreparedBatch
+  scanDocuments(configJson: string, inputsJson: string): string
   pruneCache(cacheDirectory: string, keepKeysJson: string): number
   removeCacheEntry(cacheDirectory: string, key: string): void
   renderManifests(configJson: string, recordsJson: string): string
@@ -111,11 +109,7 @@ interface INativeBinding {
 export interface IPreparedNativeBatch {
   codeBlocks: ICodeBlock[]
   finish(highlights: IHighlightedCodeBlock[]): IDocumentRecord[]
-  finishPacked(
-    highlights: IPackedHighlights,
-    options?: { includeModules?: boolean },
-  ): IDocumentRecord[]
-  takeMetadata(): IDocumentMetadata[]
+  finishPacked(highlights: IPackedHighlights): IDocumentRecord[]
 }
 
 export class AmamoMdxError extends Error {
@@ -233,18 +227,28 @@ function combineFinishResult(result: INativeFinishBatchResult): IDocumentRecord[
   return records
 }
 
+export function scanNativeDocuments(
+  config: IAmamoMDXConfig,
+  inputs: INativeDocumentInput[],
+): IDocumentMetadata[] {
+  try {
+    const metadata = loadBinding().scanDocuments(nativeConfigJson(config), JSON.stringify(inputs))
+    return JSON.parse(metadata) as IDocumentMetadata[]
+  } catch (error) {
+    return mapNativeError(error)
+  }
+}
+
 export function prepareNativeBatch(
   config: IAmamoMDXConfig,
   inputs: INativeDocumentInput[],
-  options: { metadataOnly?: boolean } = {},
+  options: { includeModules?: boolean } = {},
 ): IPreparedNativeBatch {
   try {
     const binding = loadBinding()
     const configJson = nativeConfigJson(config)
     const inputsJson = JSON.stringify(inputs)
-    const batch = options.metadataOnly
-      ? binding.prepareMetadataBatch(configJson, inputsJson)
-      : binding.prepareBatch(configJson, inputsJson)
+    const batch = binding.prepareBatch(configJson, inputsJson, options.includeModules ?? true)
     let parsedCodeBlocks: ICodeBlock[] | undefined
     return {
       get codeBlocks(): ICodeBlock[] {
@@ -254,9 +258,9 @@ export function prepareNativeBatch(
       finish(highlights) {
         try {
           if (highlights.length === 0) {
-            return combineFinishResult(batch.finishPacked('[]', '[]', true))
+            return combineFinishResult(batch.finishPacked([], '[]'))
           }
-          const uniqueHasts: JsonValue[] = []
+          const uniqueHasts: string[] = []
           const seen = new Map<JsonValue, number>()
           const mappings: IHighlightMapping[] = Array.from({ length: highlights.length })
           for (let index = 0; index < highlights.length; index++) {
@@ -266,7 +270,7 @@ export function prepareNativeBatch(
             if (hastIndex === undefined) {
               hastIndex = uniqueHasts.length
               seen.set(item.hast, hastIndex)
-              uniqueHasts.push(item.hast)
+              uniqueHasts.push(JSON.stringify(item.hast))
             }
             mappings[index] = {
               blockId: item.blockId,
@@ -274,28 +278,16 @@ export function prepareNativeBatch(
               hastIndex,
             }
           }
-          return combineFinishResult(
-            batch.finishPacked(JSON.stringify(uniqueHasts), JSON.stringify(mappings), true),
-          )
+          return combineFinishResult(batch.finishPacked(uniqueHasts, JSON.stringify(mappings)))
         } catch (error) {
           return mapNativeError(error)
         }
       },
-      finishPacked(highlights, finishOptions = {}) {
+      finishPacked(highlights) {
         try {
-          const includeModules = finishOptions.includeModules ?? true
-          const uniqueJson =
-            highlights.uniqueHasts.length === 0 ? '[]' : JSON.stringify(highlights.uniqueHasts)
           const mappingsJson =
             highlights.mappings.length === 0 ? '[]' : JSON.stringify(highlights.mappings)
-          return combineFinishResult(batch.finishPacked(uniqueJson, mappingsJson, includeModules))
-        } catch (error) {
-          return mapNativeError(error)
-        }
-      },
-      takeMetadata() {
-        try {
-          return JSON.parse(batch.takeMetadataJson()) as IDocumentMetadata[]
+          return combineFinishResult(batch.finishPacked(highlights.uniqueHasts, mappingsJson))
         } catch (error) {
           return mapNativeError(error)
         }

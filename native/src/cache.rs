@@ -5,15 +5,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{Diagnostic, DocumentMetadata, DocumentRecord};
 
 const COMPRESSION_THRESHOLD: usize = 4 * 1024;
-// Cap allocations from compressed frame headers. Larger records are stored as plain JSON.
+// Cap allocations from compressed frame headers. Larger modules are stored uncompressed.
 const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
-const SPLIT_MAGIC: &[u8; 5] = b"AMMC\x01";
+const SPLIT_MAGIC: &[u8; 5] = b"AMMC\x02";
 const SPLIT_HEADER_LEN: usize = 14;
+const CHECKSUM_LEN: usize = 32;
 const FLAG_MODULE_ZSTD: u8 = 1;
 
 static TEMP_FILE_ID: AtomicU64 = AtomicU64::new(0);
@@ -47,13 +48,6 @@ fn zstd_decompress(bytes: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
     })
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Default)]
-pub struct CacheRead {
-    pub diagnostic: Option<Diagnostic>,
-    pub value: Option<Value>,
-}
-
 #[derive(Debug, Default)]
 pub struct DocumentCacheRead {
     pub diagnostic: Option<Diagnostic>,
@@ -71,7 +65,7 @@ impl CacheKeyPrefix {
     pub fn new(config_json: &str, target_mode: &str) -> Self {
         let mut hasher = blake3::Hasher::new();
         for value in [
-            "amamo-mdx-cache-v3",
+            "amamo-mdx-cache-v4",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -94,61 +88,29 @@ impl CacheKeyPrefix {
     }
 }
 
-#[allow(dead_code)]
-pub fn key(
-    config_json: &str,
-    file: &str,
-    source: &str,
-    modified_at: Option<&str>,
-    target_mode: &str,
-) -> String {
-    CacheKeyPrefix::new(config_json, target_mode).key(file, source, modified_at)
+// Next loader processes can validate a shared cache frame with Node built-ins
+// without loading the native compiler. The cache address still uses BLAKE3.
+pub fn loader_digest(config_fingerprint: &[u8], source: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(config_fingerprint)
+        .chain_update(source)
+        .finalize()
+        .into()
 }
 
-#[allow(dead_code)]
-pub fn read(directory: &Path, key: &str) -> Result<CacheRead, Vec<Diagnostic>> {
-    let path = entry_path(directory, key)?;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CacheRead::default());
-        }
-        Err(error) => {
-            return Err(vec![Diagnostic::error(
-                "AMAMO_CACHE_READ",
-                path.to_str(),
-                format!("Could not read cache entry: {error}"),
-            )]);
-        }
-    };
-    match decode(&bytes) {
-        Ok(value) => Ok(CacheRead {
-            diagnostic: None,
-            value: Some(value),
-        }),
-        Err(error) => {
-            remove_if_present(&path)
-                .map_err(|error| io_diagnostic("AMAMO_CACHE_READ", &path, error))?;
-            Ok(CacheRead {
-                diagnostic: Some(Diagnostic::warning(
-                    "AMAMO_CACHE_CORRUPT",
-                    path.to_str(),
-                    format!("Removed corrupt cache entry: {error}"),
-                )),
-                value: None,
-            })
-        }
-    }
+fn checksum(digest: &[u8; 32], frame: &[u8]) -> [u8; CHECKSUM_LEN] {
+    Sha256::new()
+        .chain_update(digest)
+        .chain_update(frame)
+        .finalize()
+        .into()
 }
 
-/// Fast path for reading cached `DocumentRecord` entries directly without an intermediate
-/// `serde_json::Value` tree. Supports both the split `AMMC\x01` binary frame (which avoids
-/// JSON-escaping/unescaping the compiled JS module and skips module decompression completely
-/// during metadata-only scans) and legacy JSON/zstd cache entries.
 pub fn read_document(
     directory: &Path,
     key: &str,
     load_module: bool,
+    digest: &[u8; 32],
 ) -> Result<DocumentCacheRead, Vec<Diagnostic>> {
     let path = entry_path(directory, key)?;
     let bytes = match fs::read(&path) {
@@ -164,7 +126,7 @@ pub fn read_document(
             )]);
         }
     };
-    match decode_document(&bytes, load_module) {
+    match decode_document(&bytes, load_module, digest) {
         Ok(record) => Ok(DocumentCacheRead {
             diagnostic: None,
             record: Some(record),
@@ -184,138 +146,83 @@ pub fn read_document(
     }
 }
 
-fn decode_document(bytes: &[u8], load_module: bool) -> io::Result<DocumentRecord> {
-    if bytes.starts_with(SPLIT_MAGIC) {
-        if bytes.len() < SPLIT_HEADER_LEN {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Truncated split cache header",
-            ));
-        }
-        let flags = bytes[5];
-        if flags & !FLAG_MODULE_ZSTD != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Unsupported split cache flags",
-            ));
-        }
-        let meta_len = u32::from_le_bytes(bytes[6..10].try_into().expect("4 bytes")) as usize;
-        let module_len = u32::from_le_bytes(bytes[10..14].try_into().expect("4 bytes")) as usize;
-        let meta_end = SPLIT_HEADER_LEN
-            .checked_add(meta_len)
-            .filter(|&end| end <= bytes.len())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Invalid split cache metadata")
-            })?;
-        let meta: DocumentMetadata = serde_json::from_slice(&bytes[SPLIT_HEADER_LEN..meta_end])?;
-        let module_payload = &bytes[meta_end..];
-        let module = if !load_module {
-            String::new()
-        } else if flags & FLAG_MODULE_ZSTD != 0 {
-            if module_len > MAX_DECOMPRESSED_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Invalid cache frame size",
-                ));
-            }
-            let frame_size = zstd::zstd_safe::get_frame_content_size(module_payload)
-                .ok()
-                .flatten()
-                .and_then(|size| usize::try_from(size).ok())
-                .filter(|&size| size == module_len && size <= MAX_DECOMPRESSED_BYTES)
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Invalid cache frame size")
-                })?;
-            let decoded = zstd_decompress(module_payload, frame_size)?;
-            String::from_utf8(decoded)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-        } else {
-            if module_payload.len() != module_len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Truncated split cache module payload",
-                ));
-            }
-            std::str::from_utf8(module_payload)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-                .to_owned()
-        };
-        return Ok(DocumentRecord::from_parts(meta, module));
+fn decode_document(
+    bytes: &[u8],
+    load_module: bool,
+    digest: &[u8; 32],
+) -> io::Result<DocumentRecord> {
+    if bytes.len() < SPLIT_HEADER_LEN + CHECKSUM_LEN || !bytes.starts_with(SPLIT_MAGIC) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid split cache header",
+        ));
     }
-
-    // Legacy fallback: plain JSON or zstd-compressed JSON of DocumentRecord.
-    let decoded;
-    let json = if bytes.starts_with(&zstd::zstd_safe::MAGICNUMBER.to_le_bytes()) {
-        let size = zstd::zstd_safe::get_frame_content_size(bytes)
+    let (bytes, expected) = bytes.split_at(bytes.len() - CHECKSUM_LEN);
+    if checksum(digest, bytes) != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Cache checksum mismatch",
+        ));
+    }
+    let flags = bytes[5];
+    if flags & !FLAG_MODULE_ZSTD != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported split cache flags",
+        ));
+    }
+    let meta_len = u32::from_le_bytes(bytes[6..10].try_into().expect("4 bytes")) as usize;
+    let module_len = u32::from_le_bytes(bytes[10..14].try_into().expect("4 bytes")) as usize;
+    let meta_end = SPLIT_HEADER_LEN
+        .checked_add(meta_len)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Invalid split cache metadata")
+        })?;
+    let meta: DocumentMetadata = serde_json::from_slice(&bytes[SPLIT_HEADER_LEN..meta_end])?;
+    let module_payload = &bytes[meta_end..];
+    let module = if !load_module {
+        String::new()
+    } else if flags & FLAG_MODULE_ZSTD != 0 {
+        if module_len > MAX_DECOMPRESSED_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid cache frame size",
+            ));
+        }
+        let frame_size = zstd::zstd_safe::get_frame_content_size(module_payload)
             .ok()
             .flatten()
             .and_then(|size| usize::try_from(size).ok())
-            .filter(|&size| size <= MAX_DECOMPRESSED_BYTES)
+            .filter(|&size| size == module_len && size <= MAX_DECOMPRESSED_BYTES)
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "Invalid cache frame size")
             })?;
-        decoded = zstd_decompress(bytes, size)?;
-        decoded.as_slice()
+        let decoded = zstd_decompress(module_payload, frame_size)?;
+        String::from_utf8(decoded)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
     } else {
-        bytes
-    };
-    Ok(serde_json::from_slice(json)?)
-}
-
-fn decode(bytes: &[u8]) -> io::Result<Value> {
-    let decoded;
-    let json = if bytes.starts_with(&zstd::zstd_safe::MAGICNUMBER.to_le_bytes()) {
-        let size = zstd::zstd_safe::get_frame_content_size(bytes)
-            .ok()
-            .flatten()
-            .and_then(|size| usize::try_from(size).ok())
-            .filter(|&size| size <= MAX_DECOMPRESSED_BYTES)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Invalid cache frame size")
-            })?;
-        decoded = zstd_decompress(bytes, size)?;
-        decoded.as_slice()
-    } else {
-        bytes
-    };
-    Ok(serde_json::from_slice(json)?)
-}
-
-#[allow(dead_code)]
-pub fn write(
-    directory: &Path,
-    key: &str,
-    value: &impl serde::Serialize,
-) -> Result<bool, Vec<Diagnostic>> {
-    let path = entry_path(directory, key)?;
-    let mut bytes = serde_json::to_vec(value).map_err(|error| {
-        vec![Diagnostic::error(
-            "AMAMO_CACHE_WRITE",
-            path.to_str(),
-            format!("Could not encode cache entry: {error}"),
-        )]
-    })?;
-    if (COMPRESSION_THRESHOLD..=MAX_DECOMPRESSED_BYTES).contains(&bytes.len()) {
-        let compressed = zstd_compress(&bytes)
-            .map_err(|error| io_diagnostic("AMAMO_CACHE_WRITE", &path, error))?;
-        if compressed.len() < bytes.len() {
-            bytes = compressed;
+        if module_payload.len() != module_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated split cache module payload",
+            ));
         }
-    }
-    if fs::read(&path).is_ok_and(|existing| existing == bytes) {
-        return Ok(false);
-    }
-    write_atomic(&path, key, &bytes)?;
-    Ok(true)
+        std::str::from_utf8(module_payload)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .to_owned()
+    };
+    Ok(DocumentRecord::from_parts(meta, module))
 }
 
-/// Writes a `DocumentRecord` in the split `AMMC\x01` frame format:
-/// `[MAGIC 5B][FLAGS 1B][META_LEN 4B][MODULE_LEN 4B][META_JSON][MODULE_RAW_OR_ZSTD]`
+/// Writes a `DocumentRecord` in the split `AMMC\x02` frame format:
+/// `[MAGIC 5B][FLAGS 1B][META_LEN 4B][MODULE_LEN 4B][META_JSON][MODULE_RAW_OR_ZSTD][SHA256 32B]`
 /// eliminating JSON escaping of the compiled JS module and avoiding pre-write disk reads.
 pub fn write_document(
     directory: &Path,
     key: &str,
     record: &DocumentRecord,
+    digest: &[u8; 32],
 ) -> Result<bool, Vec<Diagnostic>> {
     let path = entry_path(directory, key)?;
     let meta = record.metadata_view();
@@ -331,7 +238,11 @@ pub fn write_document(
         u32::try_from(meta_bytes.len()),
         u32::try_from(module_bytes.len()),
     ) else {
-        return write(directory, key, record);
+        return Err(vec![Diagnostic::error(
+            "AMAMO_CACHE_WRITE",
+            path.to_str(),
+            "Cache entry exceeds the frame size limit",
+        )]);
     };
 
     let mut flags = 0u8;
@@ -350,13 +261,15 @@ pub fn write_document(
             module_bytes
         };
 
-    let mut frame = Vec::with_capacity(SPLIT_HEADER_LEN + meta_bytes.len() + payload.len());
+    let mut frame =
+        Vec::with_capacity(SPLIT_HEADER_LEN + meta_bytes.len() + payload.len() + CHECKSUM_LEN);
     frame.extend_from_slice(SPLIT_MAGIC);
     frame.push(flags);
     frame.extend_from_slice(&meta_len.to_le_bytes());
     frame.extend_from_slice(&module_len.to_le_bytes());
     frame.extend_from_slice(&meta_bytes);
     frame.extend_from_slice(payload);
+    frame.extend_from_slice(&checksum(digest, &frame));
 
     write_atomic(&path, key, &frame)?;
     Ok(true)
@@ -540,32 +453,7 @@ mod tests {
     use std::collections::HashSet;
     use std::fs;
 
-    use super::{entry_path, prune, read, write};
-
-    #[test]
-    fn compact_records_round_trip_and_truncated_frames_become_cache_misses() {
-        let directory =
-            std::env::temp_dir().join(format!("amamo-mdx-cache-roundtrip-{}", std::process::id()));
-        let entry = entry_path(&directory, "abcdef").unwrap();
-        let small = serde_json::json!({"module": "hello"});
-        let large = serde_json::json!({"module": "highlighted code ".repeat(1024)});
-        write(&directory, "abcdef", &small).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&fs::read(&entry).unwrap()).unwrap(),
-            small
-        );
-
-        write(&directory, "abcdef", &large).unwrap();
-        let compressed = fs::read(&entry).unwrap();
-        assert!(compressed.len() < 4096);
-        assert_eq!(read(&directory, "abcdef").unwrap().value, Some(large));
-        fs::write(&entry, &compressed[..compressed.len() - 1]).unwrap();
-        let result = read(&directory, "abcdef").unwrap();
-        assert!(result.value.is_none());
-        assert_eq!(result.diagnostic.unwrap().code, "AMAMO_CACHE_CORRUPT");
-        assert!(!entry.exists());
-        fs::remove_dir_all(directory).unwrap();
-    }
+    use super::{entry_path, prune, read_document, write_document};
 
     #[test]
     fn full_prune_collects_previous_format_records() {
@@ -589,20 +477,16 @@ mod tests {
         fs::create_dir_all(&entry_directory).unwrap();
         fs::write(&entry, b"{truncated").unwrap();
 
-        let result = read(&directory, "abcdef").unwrap();
+        let result = read_document(&directory, "abcdef", true, &[0; 32]).unwrap();
 
-        assert!(result.value.is_none());
+        assert!(result.record.is_none());
         assert_eq!(result.diagnostic.unwrap().code, "AMAMO_CACHE_CORRUPT");
         assert!(!entry.exists());
         fs::remove_dir_all(directory).unwrap();
     }
 
-    #[test]
-    fn split_document_cache_round_trips_and_skips_module_on_metadata_read() {
-        let directory =
-            std::env::temp_dir().join(format!("amamo-mdx-split-cache-{}", std::process::id()));
-        let key = "1234567890abcdef";
-        let record = crate::DocumentRecord {
+    fn document(key: &str, module: String) -> crate::DocumentRecord {
+        crate::DocumentRecord {
             cached: false,
             collection: "posts".into(),
             key: "hello".into(),
@@ -616,21 +500,54 @@ mod tests {
             missing_dependencies: vec![],
             projections: serde_json::json!({}),
             slug: Some("hello".into()),
-            module: "export default function() { return 'hello'; }\n".repeat(256),
+            module,
             diagnostics: vec![],
             modified_at: None,
-        };
+        }
+    }
 
-        super::write_document(&directory, key, &record).unwrap();
+    #[test]
+    fn small_modules_round_trip_and_reject_same_length_corruption() {
+        let directory =
+            std::env::temp_dir().join(format!("amamo-mdx-small-cache-{}", std::process::id()));
+        let key = "abcdef";
+        let digest = super::loader_digest(&[0; 32], "Hello");
+        let record = document(key, "export default 'Hello'".into());
+        write_document(&directory, key, &record, &digest).unwrap();
+        let cached = read_document(&directory, key, true, &digest).unwrap();
+        assert_eq!(cached.record.unwrap().module, record.module);
+        let entry = entry_path(&directory, key).unwrap();
+        let mut raw = fs::read(&entry).unwrap();
+        let start = raw.windows(5).rposition(|w| w == b"Hello").unwrap();
+        raw[start..start + 5].copy_from_slice(b"Other");
+        fs::write(&entry, raw).unwrap();
+        let result = read_document(&directory, key, true, &digest).unwrap();
+        assert!(result.record.is_none());
+        assert_eq!(result.diagnostic.unwrap().code, "AMAMO_CACHE_CORRUPT");
+        assert!(!entry.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
-        let meta_only = super::read_document(&directory, key, false)
+    #[test]
+    fn split_document_cache_round_trips_and_skips_module_on_metadata_read() {
+        let directory =
+            std::env::temp_dir().join(format!("amamo-mdx-split-cache-{}", std::process::id()));
+        let key = "1234567890abcdef";
+        let record = document(
+            key,
+            "export default function() { return 'hello'; }\n".repeat(256),
+        );
+        let digest = super::loader_digest(&[0; 32], "Hello");
+        write_document(&directory, key, &record, &digest).unwrap();
+
+        let meta_only = read_document(&directory, key, false, &digest)
             .unwrap()
             .record
             .unwrap();
         assert_eq!(meta_only.key, "hello");
         assert!(meta_only.module.is_empty());
 
-        let full = super::read_document(&directory, key, true)
+        let full = read_document(&directory, key, true, &digest)
             .unwrap()
             .record
             .unwrap();
@@ -640,8 +557,9 @@ mod tests {
         // Truncated split frame becomes a corrupt-cache miss and is cleaned up.
         let entry = entry_path(&directory, key).unwrap();
         let raw = fs::read(&entry).unwrap();
+        assert!(raw.len() < record.module.len());
         fs::write(&entry, &raw[..raw.len() - 4]).unwrap();
-        let corrupt = super::read_document(&directory, key, true).unwrap();
+        let corrupt = read_document(&directory, key, true, &digest).unwrap();
         assert!(corrupt.record.is_none());
         assert_eq!(corrupt.diagnostic.unwrap().code, "AMAMO_CACHE_CORRUPT");
         assert!(!entry.exists());

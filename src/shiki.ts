@@ -1,3 +1,5 @@
+import { availableParallelism } from 'node:os'
+import { Worker } from 'node:worker_threads'
 import type { HighlighterCore, ShikiTransformer } from 'shiki/core'
 import {
   transformerMetaHighlight,
@@ -15,7 +17,6 @@ import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
 import { bundledLanguages, bundledLanguagesAlias } from 'shiki/langs'
 import { bundledThemes } from 'shiki/themes'
-
 import type { INormalizedHighlightConfig, JsonValue } from './config.js'
 import type { ICodeBlock, IHighlightedCodeBlock, IPackedHighlights } from './native.js'
 
@@ -25,6 +26,11 @@ export interface IShikiRenderer {
   highlightPacked(blocks: ICodeBlock[]): Promise<IPackedHighlights>
 }
 
+// Each worker initializes a grammar registry and regex engine. Only amortize
+// that cost over large batches of distinct snippets.
+const BLOCKS_PER_WORKER = 1024
+const MAX_WORKERS = 6
+const BLOCK_SETUP_WEIGHT = 100
 const MAX_CACHED_BLOCKS = 8192
 const MAX_POOLED_JS_HIGHLIGHTERS = 8
 const NOTATION_PATTERN = /\[\\?!code/i
@@ -94,8 +100,55 @@ function languageLoader(name: string) {
   return undefined
 }
 
+async function highlightInWorkers(
+  config: INormalizedHighlightConfig,
+  blocks: ICodeBlock[],
+  count: number,
+): Promise<string[]> {
+  const workers: Worker[] = []
+  // Adjacent snippets often share grammars. Keep them together, balancing
+  // source length and per-block setup without reordering the result.
+  const chunks: ICodeBlock[][] = Array.from({ length: count }, () => [])
+  const total = blocks.reduce((sum, block) => sum + block.code.length + BLOCK_SETUP_WEIGHT, 0)
+  let offset = 0
+  for (const block of blocks) {
+    const index = Math.floor((offset * count) / total)
+    chunks[index]?.push(block)
+    offset += block.code.length + BLOCK_SETUP_WEIGHT
+  }
+  try {
+    const results = await Promise.all(
+      chunks
+        .filter((chunk) => chunk.length > 0)
+        .map(async (chunk) => {
+          const worker = new Worker(new URL('../dist/shiki-worker.js', import.meta.url), {
+            execArgv: [],
+            workerData: { blocks: chunk, config },
+          })
+          workers.push(worker)
+          return new Promise<string[]>((resolve, reject) => {
+            let result: string[] | undefined
+            worker.once('message', (hasts: string[]) => {
+              result = hasts
+            })
+            worker.once('error', reject)
+            worker.once('exit', (code) => {
+              if (code === 0 && result) resolve(result)
+              else
+                reject(new Error(`AMAMO_SHIKI_WORKER_EXIT: Shiki worker exited with code ${code}`))
+            })
+          })
+        }),
+    )
+    return results.flat()
+  } finally {
+    await Promise.all(workers.map((worker) => worker.terminate()))
+  }
+}
+
 export async function createShikiRenderer(
   config: INormalizedHighlightConfig,
+  options: { parallel?: boolean } = {},
 ): Promise<IShikiRenderer> {
   const pooled = config.engine === 'javascript'
   let highlighter: HighlighterCore
@@ -112,7 +165,7 @@ export async function createShikiRenderer(
     })
     loading = new Map<string, Promise<string>>()
   }
-  const blockCache = new Map<string, JsonValue>()
+  const blockCache = new Map<string, string>()
   const languageTransformers = new Map<string, ShikiTransformer>()
   const themes = {
     dark: config.themes.dark,
@@ -184,7 +237,7 @@ export async function createShikiRenderer(
       return { mappings: [], uniqueHasts: [] }
     }
 
-    const uniqueHasts: JsonValue[] = []
+    const uniqueHasts: string[] = []
     const batchKeyToIndex = new Map<string, number>()
     const misses: Array<{ block: ICodeBlock; key: string; uniqueIndex: number }> = []
     const mappings: IPackedHighlights['mappings'] = Array.from({ length: blocks.length })
@@ -201,7 +254,7 @@ export async function createShikiRenderer(
         if (cached !== undefined) {
           uniqueHasts.push(cached)
         } else {
-          uniqueHasts.push(null)
+          uniqueHasts.push('')
           misses.push({ block, key, uniqueIndex })
         }
       }
@@ -212,7 +265,26 @@ export async function createShikiRenderer(
       }
     }
 
-    if (misses.length > 0) {
+    const workerCount =
+      options.parallel !== false && misses.length >= BLOCKS_PER_WORKER * 2
+        ? Math.min(
+            MAX_WORKERS,
+            availableParallelism(),
+            Math.floor(misses.length / BLOCKS_PER_WORKER),
+          )
+        : 0
+    if (workerCount > 1) {
+      const rendered = await highlightInWorkers(
+        config,
+        misses.map(({ block }) => block),
+        workerCount,
+      )
+      for (const [index, miss] of misses.entries()) {
+        const hast = rendered[index]
+        if (!hast) throw new Error('AMAMO_SHIKI_RESULT_MISSING: Highlighted code block is missing')
+        uniqueHasts[miss.uniqueIndex] = hast
+      }
+    } else if (misses.length > 0) {
       const uniqueLangs = new Set<string | null>()
       for (const miss of misses) uniqueLangs.add(miss.block.lang)
       const resolvedLangs = new Map<string | null, string>()
@@ -222,7 +294,7 @@ export async function createShikiRenderer(
         }),
       )
 
-      for (const { block, key, uniqueIndex } of misses) {
+      for (const { block, uniqueIndex } of misses) {
         const language = block.lang
         const meta = block.meta
         const transformers: ShikiTransformer[] = []
@@ -239,22 +311,28 @@ export async function createShikiRenderer(
         }
         transformers.push(removeLineBreak)
 
-        const hast = highlighter.codeToHast(block.code, {
-          colorReplacements: config.colorReplacements,
-          lang: resolvedLangs.get(language) ?? 'text',
-          meta: meta ? { __raw: meta } : undefined,
-          themes,
-          transformers,
-        }) as unknown as JsonValue
+        const hast = JSON.stringify(
+          highlighter.codeToHast(block.code, {
+            colorReplacements: config.colorReplacements,
+            lang: resolvedLangs.get(language) ?? 'text',
+            meta: meta ? { __raw: meta } : undefined,
+            themes,
+            transformers,
+          }),
+        )
 
         uniqueHasts[uniqueIndex] = hast
-        if (blockCache.size >= MAX_CACHED_BLOCKS) {
-          blockCache.clear()
-        }
-        blockCache.set(key, hast)
       }
     }
 
+    // Avoid pinning a partial corpus in long-lived build processes.
+    if (misses.length <= MAX_CACHED_BLOCKS) {
+      if (blockCache.size + misses.length > MAX_CACHED_BLOCKS) blockCache.clear()
+      for (const { key, uniqueIndex } of misses) {
+        const hast = uniqueHasts[uniqueIndex]
+        if (hast) blockCache.set(key, hast)
+      }
+    }
     return { mappings, uniqueHasts }
   }
 
@@ -268,8 +346,9 @@ export async function createShikiRenderer(
     },
     async highlight(blocks) {
       const packed = await highlightCore(blocks)
+      const hasts = packed.uniqueHasts.map((hast) => JSON.parse(hast) as JsonValue)
       return packed.mappings.map((mapping) => {
-        const hast = packed.uniqueHasts[mapping.hastIndex]
+        const hast = hasts[mapping.hastIndex]
         if (hast === undefined || hast === null) {
           throw new Error('AMAMO_SHIKI_RESULT_MISSING: Highlighted code block is missing')
         }

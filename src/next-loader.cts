@@ -1,7 +1,8 @@
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { IAmamoMDXConfig } from './config.js'
 import type { INativeDocumentInput } from './native.js'
+import { readNextCache } from './next-cache.cjs'
 
 interface INextLoaderOptions {
   configFingerprint: string
@@ -31,6 +32,25 @@ interface INextLoaderIndex {
   version: number
 }
 
+// The compiler publishes the index by atomic rename. Share the read across concurrent
+// loaders, but check the file identity on every request, including in watch mode.
+let currentIndex: { file: string; revision: string; value: Promise<INextLoaderIndex> } | undefined
+
+async function readIndex(file: string): Promise<INextLoaderIndex> {
+  const info = await stat(file, { bigint: true })
+  const revision = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  if (currentIndex?.file === file && currentIndex.revision === revision) return currentIndex.value
+
+  const value = readFile(file, 'utf8').then((contents) => JSON.parse(contents) as INextLoaderIndex)
+  currentIndex = { file, revision, value }
+  try {
+    return await value
+  } catch (error) {
+    if (currentIndex?.value === value) currentIndex = undefined
+    throw error
+  }
+}
+
 function nextLoader(this: INextLoaderContext, source: string): Promise<string> {
   return compileModule(this, source)
 }
@@ -39,10 +59,13 @@ async function compileModule(context: INextLoaderContext, source: string): Promi
   const options = context.getOptions()
   context.addDependency(options.indexFile)
   let config: IAmamoMDXConfig
+  let cacheKey: string
   let input: INativeDocumentInput
   try {
-    const index = JSON.parse(await readFile(options.indexFile, 'utf8')) as INextLoaderIndex
-    const resource = await realpath(path.resolve(context.resourcePath))
+    const [index, resource] = await Promise.all([
+      readIndex(options.indexFile),
+      realpath(path.resolve(context.resourcePath)),
+    ])
     const document = index.documents?.[resource]
     if (
       index.version !== 2 ||
@@ -58,6 +81,7 @@ async function compileModule(context: INextLoaderContext, source: string): Promi
     ) {
       throw new Error('index entry does not match this build')
     }
+    cacheKey = document.cacheKey
     config = index.config
     input = {
       collection: document.collection,
@@ -74,8 +98,16 @@ async function compileModule(context: INextLoaderContext, source: string): Promi
       { cause: error },
     )
   }
-  const { compileNextDocument } = await import('./next-runtime.js')
-  const record = await compileNextDocument(config, input)
+  let record = await readNextCache(
+    config.cache.directory,
+    options.configFingerprint,
+    cacheKey,
+    input,
+  )
+  if (!record) {
+    const { compileNextDocument } = await import('./next-runtime.js')
+    record = await compileNextDocument(config, input)
+  }
   for (const dependency of [...record.dependencies, ...record.missingDependencies]) {
     context.addDependency(dependency)
   }

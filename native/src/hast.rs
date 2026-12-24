@@ -68,27 +68,12 @@ struct MediaContext<'a> {
     synthetic_jsx_spans: Vec<Span>,
 }
 
-#[derive(Debug)]
-pub struct HighlightReplacement {
-    pub block_id: usize,
-    pub document_id: String,
-    pub node: Node,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HighlightMapping {
     pub block_id: usize,
     pub document_id: String,
     pub hast_index: usize,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HighlightWire {
-    block_id: usize,
-    document_id: String,
-    hast: HastWire,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,22 +126,21 @@ fn decode_wire_root(hast: HastWire) -> Result<Node, Vec<Diagnostic>> {
 }
 
 pub(crate) fn decode_unique_hasts_compiled(
-    json: &str,
+    hasts: Vec<String>,
 ) -> Result<Vec<Arc<CompiledStaticSubtree>>, Vec<Diagnostic>> {
-    let wires = serde_json::from_str::<Vec<HastWire>>(json).map_err(|error| {
-        vec![Diagnostic::error(
-            "AMAMO_SHIKI_INVALID_HAST",
-            None,
-            format!("Could not decode highlighted HAST: {error}"),
-        )]
-    })?;
-    wires
-        .into_iter()
-        .map(|wire| {
-            let node = decode_wire_root(wire)?;
-            Ok(Arc::new(compile_static_hast(&node)))
-        })
-        .collect()
+    // Decode and emit one subtree at a time. A single JSON array would keep every
+    // token node alive until the last block has been parsed.
+    crate::parallel_map_owned(hasts, |json| {
+        let wire = serde_json::from_str::<HastWire>(&json).map_err(|error| {
+            vec![Diagnostic::error(
+                "AMAMO_SHIKI_INVALID_HAST",
+                None,
+                format!("Could not decode highlighted HAST: {error}"),
+            )]
+        })?;
+        let node = decode_wire_root(wire)?;
+        Ok(Arc::new(compile_static_hast(&node)))
+    })
 }
 
 pub fn decode_highlight_mappings(json: &str) -> Result<Vec<HighlightMapping>, Vec<Diagnostic>> {
@@ -167,32 +151,6 @@ pub fn decode_highlight_mappings(json: &str) -> Result<Vec<HighlightMapping>, Ve
             format!("Could not decode highlighted HAST mappings: {error}"),
         )]
     })
-}
-
-pub fn decode_highlights(json: &str) -> Result<Vec<HighlightReplacement>, Vec<Diagnostic>> {
-    let wires = serde_json::from_str::<Vec<HighlightWire>>(json).map_err(|error| {
-        vec![Diagnostic::error(
-            "AMAMO_SHIKI_INVALID_HAST",
-            None,
-            format!("Could not decode highlighted HAST: {error}"),
-        )]
-    })?;
-    wires
-        .into_iter()
-        .map(|wire| {
-            let node = decode_wire_root(wire.hast)?;
-            Ok(HighlightReplacement {
-                block_id: wire.block_id,
-                document_id: wire.document_id,
-                node,
-            })
-        })
-        .collect()
-}
-
-pub fn inject_highlights_owned(tree: &mut Node, replacements: &mut HashMap<usize, Node>) -> usize {
-    let mut block_id = 0;
-    replace_code_blocks_owned(tree, replacements, &mut block_id)
 }
 
 pub(crate) fn inject_highlights_static(
@@ -364,28 +322,6 @@ fn wire_property(name: String, value: WirePropValue) -> (String, PropertyValue) 
         WirePropValue::Array(values) => PropertyValue::SpaceSeparated(values),
     };
     (name, value)
-}
-
-fn replace_code_blocks_owned(
-    node: &mut Node,
-    replacements: &mut HashMap<usize, Node>,
-    block_id: &mut usize,
-) -> usize {
-    if is_code_block(node) {
-        let current = *block_id;
-        *block_id += 1;
-        if let Some(replacement) = replacements.remove(&current) {
-            *node = replacement;
-            return 1;
-        }
-        return 0;
-    }
-    node.children_mut().map_or(0, |children| {
-        children
-            .iter_mut()
-            .map(|child| replace_code_blocks_owned(child, replacements, block_id))
-            .sum()
-    })
 }
 
 fn replace_code_blocks_static(
@@ -724,4 +660,20 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_unique_hasts_compiled;
+
+    #[test]
+    fn invalid_highlight_rejects_the_batch_in_input_order() {
+        let valid = r#"{"type":"root","children":[{"type":"element","tagName":"pre","properties":{},"children":[]}]}"#;
+        let invalid_root = r#"{"type":"text","value":"not a root"}"#;
+        let diagnostics =
+            decode_unique_hasts_compiled(vec![valid.into(), invalid_root.into(), "{".into()])
+                .unwrap_err();
+        assert_eq!(diagnostics[0].code, "AMAMO_SHIKI_INVALID_HAST");
+        assert!(diagnostics[0].message.contains("root node"));
+    }
 }

@@ -66,9 +66,9 @@ Create `withAmamoMdx(amamo)` once at module top level so its lazy compiler and b
 For each imported `.mdx` file, `next-loader.cts`:
 
 1. Registers `<generatedDirectory>/index.json` as a bundler dependency via `addDependency`.
-2. Reads `index.json` (version 2) and verifies `configFingerprint` matches the wrapper's normalized config and `cache.directory` matches.
+2. Checks whether `index.json` has changed. Concurrent imports in the same loader share one read and reuse the parsed index until the file changes. Each import still checks version 2, `configFingerprint`, and `cache.directory`.
 3. Resolves the canonical path (`realpath`), looks up its entry in `index.documents`, and verifies the 64-character hex `cacheKey`.
-4. Calls `compileNextDocument(config, input)`, which returns the cached Rust module on cache hit or compiles and caches the document on cache miss (reusing a Shiki renderer memoized by config fingerprint).
+4. Reads the shared cache entry directly in Node.js. A checksum covers the current source, configuration fingerprint and cache frame. The loader checks the document identity and media dependencies before returning the module. If the entry is unavailable, invalid or requires a Zstd decoder that Node.js lacks, the native compiler handles the request and repairs the cache when needed.
 5. Registers all `[...record.dependencies, ...record.missingDependencies]` as bundler dependencies so media changes trigger rebuilds, then returns `record.module`.
 
 If `index.json` is missing, malformed, or mismatched with the active configuration fingerprint, the loader throws `AMAMO_NEXT_CACHE_MISS`.

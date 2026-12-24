@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use mdxjs::hast::{Element, Node as HastNode, PropertyValue};
+use mdxjs::hast::{Element, MdxExpression, Node as HastNode, PropertyValue};
 use swc_core::common::{DUMMY_SP, SyntaxContext};
 use swc_core::ecma::ast::{
     BindingIdent, CallExpr, Callee, Decl, Expr, ExprOrSpread, Ident, IdentName, ImportDecl,
@@ -20,6 +20,7 @@ use crate::document::react_style_name;
 #[derive(Debug)]
 pub(crate) struct CompiledStaticSubtree {
     pub(crate) js: String,
+    packed: bool,
     pub(crate) tags: Vec<String>,
     pub(crate) uses_jsx: bool,
     pub(crate) uses_jsxs: bool,
@@ -104,9 +105,78 @@ pub(crate) fn choose_sentinel_prefix(body: &str) -> String {
     prefix
 }
 
+// Only collapse Markdown containers made entirely of literal elements and
+// text. Authored JSX, expressions, imported media and embedded placeholders
+// must go through the normal MDX transform.
+fn static_element_count(node: &HastNode) -> Option<usize> {
+    match node {
+        HastNode::Text(text) if !text.value.is_empty() => Some(0),
+        HastNode::Element(element) => element
+            .children
+            .iter()
+            .try_fold(1, |total, child| Some(total + static_element_count(child)?)),
+        _ => None,
+    }
+}
+
+// The compact representation pays for its helper sooner on deeply nested
+// Markdown containers than on already compact inline token calls.
+const MIN_CONTAINER_ELEMENTS: usize = 7;
+const MIN_HIGHLIGHT_ELEMENTS: usize = 12;
+
+pub(crate) fn pack_markdown_containers(
+    node: &mut HastNode,
+    prefix: &str,
+    subtrees: &mut Vec<Arc<CompiledStaticSubtree>>,
+) {
+    if let HastNode::Element(element) = node
+        && matches!(element.tag_name.as_str(), "dl" | "table" | "ul" | "ol")
+        && static_element_count(node).is_some_and(|count| count >= MIN_CONTAINER_ELEMENTS)
+    {
+        let index = subtrees.len();
+        subtrees.push(Arc::new(emit_static_hast(node, true)));
+        *node = HastNode::MdxExpression(MdxExpression {
+            value: format!("{prefix}{index}__"),
+            position: None,
+            stops: Vec::new(),
+        });
+    } else if let Some(children) = node.children_mut() {
+        for child in children {
+            pack_markdown_containers(child, prefix, subtrees);
+        }
+    }
+}
+
+// Render at the original call site so provider overrides and custom JSX runtimes
+// see the same elements and fresh props (including style) on every render.
+const RENDER_PACKED: &str = r#"(_components, data) {
+    const [descriptors, root] = data;
+    function render(node) {
+        if (node === null || typeof node === "string") return node;
+        const [tag, template] = descriptors[node[0]];
+        const props = {...template};
+        if (typeof props.style === "object") props.style = {...props.style};
+        if (node.length === 2) props.children = render(node[1]);
+        if (node.length > 2) props.children = node.slice(1).map(render);
+        return (node.length > 2 ? _jsxs : _jsx)(_components[tag], props);
+    }
+    return render(root);
+}
+"#;
+
 pub(crate) fn compile_static_hast(node: &HastNode) -> CompiledStaticSubtree {
+    let packed = matches!(node, HastNode::Element(element) if element.tag_name == "pre")
+        && static_element_count(node).is_some_and(|count| count >= MIN_HIGHLIGHT_ELEMENTS);
+    emit_static_hast(node, packed)
+}
+
+// Encoded nodes are [descriptor index, ...children]. Identical [tag, props]
+// descriptors, especially Shiki token styles, are stored once per subtree.
+fn emit_static_hast(node: &HastNode, packed: bool) -> CompiledStaticSubtree {
     let mut emitter = StaticJsxEmitter {
         js: String::with_capacity(1024),
+        packed,
+        descriptors: HashMap::new(),
         seen_tags: HashSet::with_capacity(8),
         style_cache: HashMap::with_capacity(16),
         tags: Vec::with_capacity(8),
@@ -114,7 +184,15 @@ pub(crate) fn compile_static_hast(node: &HastNode) -> CompiledStaticSubtree {
         uses_jsxs: false,
     };
     emitter.emit_node(node);
+    if packed {
+        let mut descriptors = vec![""; emitter.descriptors.len()];
+        for (props, index) in &emitter.descriptors {
+            descriptors[*index] = props;
+        }
+        emitter.js = format!("[[{}],{}]", descriptors.join(","), emitter.js);
+    }
     CompiledStaticSubtree {
+        packed,
         js: emitter.js,
         tags: emitter.tags,
         uses_jsx: emitter.uses_jsx,
@@ -124,6 +202,8 @@ pub(crate) fn compile_static_hast(node: &HastNode) -> CompiledStaticSubtree {
 
 struct StaticJsxEmitter {
     js: String,
+    packed: bool,
+    descriptors: HashMap<String, usize>,
     seen_tags: HashSet<String>,
     style_cache: HashMap<String, Option<String>>,
     tags: Vec<String>,
@@ -145,6 +225,28 @@ impl StaticJsxEmitter {
             self.tags.push(element.tag_name.clone());
         }
 
+        if self.packed {
+            self.uses_jsx = true;
+            self.uses_jsxs = true;
+            let start = self.js.len();
+            self.js.push('[');
+            push_js_string(&mut self.js, &element.tag_name);
+            self.js.push_str(",{");
+            self.emit_props(element);
+            self.js.push_str("}]");
+            let next = self.descriptors.len();
+            let index = self
+                .descriptors
+                .entry(self.js.split_off(start))
+                .or_insert(next);
+            let _ = write!(self.js, "[{index}");
+            for child in &element.children {
+                self.js.push(',');
+                self.emit_node(child);
+            }
+            self.js.push(']');
+            return;
+        }
         let is_multi = element.children.len() > 1;
         if is_multi {
             self.uses_jsxs = true;
@@ -164,6 +266,30 @@ impl StaticJsxEmitter {
         }
         self.js.push_str(", {");
 
+        let need_comma = self.emit_props(element);
+        if !element.children.is_empty() {
+            if need_comma {
+                self.js.push_str(", ");
+            }
+            self.js.push_str("children: ");
+            if element.children.len() == 1 {
+                self.emit_node(&element.children[0]);
+            } else {
+                self.js.push('[');
+                for (index, child) in element.children.iter().enumerate() {
+                    if index > 0 {
+                        self.js.push_str(", ");
+                    }
+                    self.emit_node(child);
+                }
+                self.js.push(']');
+            }
+        }
+
+        self.js.push_str("})");
+    }
+
+    fn emit_props(&mut self, element: &Element) -> bool {
         let mut need_comma = false;
         for (raw_name, value) in &element.properties {
             if matches!(value, PropertyValue::Boolean(false)) {
@@ -175,7 +301,7 @@ impl StaticJsxEmitter {
             need_comma = true;
 
             let attr_name = prop_to_attr_name(raw_name);
-            if is_simple_js_ident(&attr_name) {
+            if !self.packed && is_simple_js_ident(&attr_name) {
                 self.js.push_str(&attr_name);
             } else {
                 push_js_string(&mut self.js, &attr_name);
@@ -202,26 +328,7 @@ impl StaticJsxEmitter {
             }
         }
 
-        if !element.children.is_empty() {
-            if need_comma {
-                self.js.push_str(", ");
-            }
-            self.js.push_str("children: ");
-            if element.children.len() == 1 {
-                self.emit_node(&element.children[0]);
-            } else {
-                self.js.push('[');
-                for (index, child) in element.children.iter().enumerate() {
-                    if index > 0 {
-                        self.js.push_str(", ");
-                    }
-                    self.emit_node(child);
-                }
-                self.js.push(']');
-            }
-        }
-
-        self.js.push_str("})");
+        need_comma
     }
 
     fn format_style_cached(&mut self, style: &str) -> Option<String> {
@@ -688,6 +795,7 @@ pub(crate) fn splice_static_subtrees(
     module: String,
     prefix: &str,
     subtrees: &[Arc<CompiledStaticSubtree>],
+    parse_data: bool,
 ) -> String {
     if subtrees.is_empty() {
         return module;
@@ -703,7 +811,20 @@ pub(crate) fn splice_static_subtrees(
             && let Some(subtree) = subtrees.get(index)
         {
             output.push_str(&module[cursor..start]);
-            output.push_str(&subtree.js);
+            if subtree.packed {
+                output.push_str(prefix);
+                output.push_str("render(_components,");
+                if parse_data {
+                    output.push_str("globalThis.JSON.parse(");
+                    push_js_string(&mut output, &subtree.js);
+                    output.push(')');
+                } else {
+                    output.push_str(&subtree.js);
+                }
+                output.push(')');
+            } else {
+                output.push_str(&subtree.js);
+            }
             cursor = digits_start + end_rel + 2;
             continue;
         }
@@ -711,6 +832,12 @@ pub(crate) fn splice_static_subtrees(
         cursor = digits_start;
     }
     output.push_str(&module[cursor..]);
+    if subtrees.iter().any(|tree| tree.packed) {
+        output.push_str("\nfunction ");
+        output.push_str(prefix);
+        output.push_str("render");
+        output.push_str(RENDER_PACKED);
+    }
     output
 }
 
@@ -786,6 +913,7 @@ mod tests {
             format!("return {prefix}0__;"),
             &prefix,
             &[Arc::new(compiled)],
+            true,
         );
         assert!(spliced.starts_with("return _jsxs(_components.span,"));
     }

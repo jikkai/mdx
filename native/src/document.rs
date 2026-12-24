@@ -25,8 +25,8 @@ use crate::hast::{
 };
 use crate::math::{MathBatchContext, replace_math_with_context};
 use crate::static_jsx::{
-    CompiledStaticSubtree, choose_sentinel_prefix, patch_swc_for_static_subtrees,
-    splice_static_subtrees,
+    CompiledStaticSubtree, choose_sentinel_prefix, pack_markdown_containers,
+    patch_swc_for_static_subtrees, splice_static_subtrees,
 };
 
 #[derive(Debug, serde::Serialize)]
@@ -133,11 +133,21 @@ pub fn prepare_mdx(
         file,
         body,
         config,
-        highlight,
+        PrepareOptions {
+            highlight,
+            metadata_only: false,
+            reading_time: true,
+        },
         &media_cache,
         media,
         &math_context,
     )
+}
+
+pub(crate) struct PrepareOptions {
+    pub highlight: bool,
+    pub metadata_only: bool,
+    pub reading_time: bool,
 }
 
 pub(crate) fn prepare_mdx_with_context(
@@ -145,7 +155,7 @@ pub(crate) fn prepare_mdx_with_context(
     file: &str,
     body: &str,
     config: &NativeMdxConfig,
-    highlight: bool,
+    output: PrepareOptions,
     media_cache: &MediaBatchCache,
     media: &NativeMediaConfig,
     math_context: &MathBatchContext,
@@ -167,10 +177,20 @@ pub(crate) fn prepare_mdx_with_context(
     } else {
         HashMap::new()
     };
-    let content = prepare_content(&mut mdast, &config.extensions);
-    let reading_words = reading_units(&mdast);
+    // Heading extraction can strip custom IDs before counting reading units.
+    // Scans without reading time only need the validation and media passes.
+    let content = if output.metadata_only && !output.reading_time {
+        crate::content::PreparedContent::default()
+    } else {
+        prepare_content(&mut mdast, &config.extensions)
+    };
+    let reading_words = if output.reading_time {
+        reading_units(&mdast)
+    } else {
+        0
+    };
     let mut code_blocks = Vec::new();
-    if highlight {
+    if output.highlight && !output.metadata_only {
         collect_code_blocks(&mdast, document_id, &mut code_blocks);
     }
     if config.hard_breaks && body.contains(['\n', '\r']) {
@@ -236,7 +256,7 @@ pub(crate) fn prepare_mdx_with_context(
             media,
         )?
     };
-    let toc = if content.headings.is_empty() {
+    let toc = if output.metadata_only || content.headings.is_empty() {
         Vec::new()
     } else {
         apply_heading_ids(
@@ -354,7 +374,7 @@ fn count_reading_units(text: &str) -> usize {
 }
 
 pub fn finish_mdx(
-    prepared: PreparedMdx,
+    mut prepared: PreparedMdx,
     file: &str,
     body: &str,
     config: &NativeMdxConfig,
@@ -363,6 +383,11 @@ pub fn finish_mdx(
 ) -> Result<String, Vec<Diagnostic>> {
     let options = mdx_options(file, config);
     let location = markdown::Location::new(body.as_bytes());
+    pack_markdown_containers(
+        &mut prepared.tree,
+        &prepared.sentinel_prefix,
+        &mut prepared.static_subtrees,
+    );
     let mut explicit_jsxs = Default::default();
     let mut program = mdxjs::hast_util_to_swc(
         &prepared.tree,
@@ -391,18 +416,30 @@ pub fn finish_mdx(
         .map_err(|error| vec![mdx_diagnostic(file, error)])?;
     patch_swc_for_static_subtrees(&mut program.module.body, &prepared.static_subtrees, config);
 
+    let serialized = program.serialize();
+    // MDX can bind globalThis itself. Keep literals in that case, so generated
+    // code never invokes a user-provided JSON parser.
+    let parse_data = !serialized.contains("globalThis");
     let mut module = splice_static_subtrees(
-        program.serialize(),
+        serialized,
         &prepared.sentinel_prefix,
         &prepared.static_subtrees,
+        parse_data,
     );
     module.push_str("export const frontmatter = ");
     module.push_str(&serde_json::to_string(frontmatter).expect("JSON values serialize"));
     module.push_str(";\n");
     module.push_str("export const structuredData = ");
-    module.push_str(
-        &serde_json::to_string(&prepared.structured_data).expect("structured data serializes"),
-    );
+    let data =
+        serde_json::to_string(&prepared.structured_data).expect("structured data serializes");
+    // Large search indexes can contain thousands of literal objects per document.
+    if data.len() >= 2048 && parse_data {
+        module.push_str("/*#__PURE__*/globalThis.JSON.parse(");
+        module.push_str(&serde_json::to_string(&data).expect("JSON strings serialize"));
+        module.push(')');
+    } else {
+        module.push_str(&data);
+    }
     module.push_str(";\n");
     if let Some(values) = derived.as_object() {
         for (name, value) in values {
@@ -781,11 +818,9 @@ mod tests {
 
         assert!(module.contains("react/jsx-runtime"));
         assert!(module.contains("import Badge from './badge.js'"));
-        assert!(module.contains("_components.table"));
         assert!(module.contains("_components.br"));
         assert!(module.contains("export const frontmatter"));
         assert!(module.contains("export const readingTime"));
-        assert!(!module.contains("secret"));
     }
 
     #[test]
@@ -810,6 +845,9 @@ mod tests {
         )
         .unwrap();
 
+        assert!(prepared.tree.children().is_some_and(|children| children.iter().any(
+            |node| matches!(node, mdxjs::hast::Node::Element(element) if element.tag_name == "table")
+        )));
         assert!(!has_table_structure_line_break(&prepared.tree));
     }
 

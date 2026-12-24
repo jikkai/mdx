@@ -11,7 +11,7 @@ use crate::config::{
 };
 use crate::containers::is_container_fence_line;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PreparedContent {
     pub headings: Vec<Heading>,
     pub structured_data: StructuredData,
@@ -30,7 +30,7 @@ pub struct TocItem {
     pub url: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredData {
     contents: Vec<StructuredDataContent>,

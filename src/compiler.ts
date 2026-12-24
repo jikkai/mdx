@@ -19,9 +19,9 @@ import {
   pruneNativeCache,
   removeNativeCacheEntry,
   renderNativeManifests,
+  scanNativeDocuments,
 } from './native.js'
 import type { IShikiRenderer } from './shiki.js'
-import { createShikiRenderer } from './shiki.js'
 
 export interface IBuildResult {
   cached: number
@@ -65,10 +65,6 @@ interface IFileMetadata {
   slug: string
 }
 
-interface IDiscoveredDocument {
-  input: INativeDocumentInput
-}
-
 interface IIncrementalOutputChange {
   next: IDocumentMetadata
   previous: IDocumentMetadata | undefined
@@ -91,7 +87,12 @@ class Compiler implements IAdapterCompiler {
   private outputsInitialized = false
   private readonly realpathCache = new Map<string, string>()
   private readonly records = new Map<string, IDocumentMetadata>()
-  private sortedRecordsCache: IDocumentMetadata[] | undefined
+  private outputCache:
+    | {
+        documents: Record<string, ReturnType<typeof indexEntry>>
+        records: IDocumentMetadata[]
+      }
+    | undefined
   private readonly sources = new Map<string, string>()
   private shikiPromise: Promise<IShikiRenderer> | undefined
   private tail: Promise<void> = Promise.resolve()
@@ -169,11 +170,19 @@ class Compiler implements IAdapterCompiler {
   ): () => void {
     if (this.watcher) return () => this.stopWatch()
     this.generatedListener = onGeneratedChange
+    const extensions = [
+      ...new Set(
+        Object.values(this.config.collections).flatMap((collection) => collection.extensions),
+      ),
+    ]
+    const queued = new Set<string>()
     this.watcher = watch(this.config.root, { recursive: true }, (_event, filename) => {
-      if (!filename) return
-      const file = path.resolve(this.config.root, filename.toString())
-      if (!this.isContentFile(file) && !this.records.has(file)) return
+      if (!filename || !extensions.some((extension) => filename.endsWith(extension))) return
+      const file = path.resolve(this.config.root, filename)
+      if (queued.has(file) || (!this.isContentFile(file) && !this.records.has(file))) return
+      queued.add(file)
       return this.enqueue(async () => {
+        queued.delete(file)
         this.realpathCache.delete(file)
         const absolute = this.resolveFileId(file)
         try {
@@ -220,17 +229,11 @@ class Compiler implements IAdapterCompiler {
 
   private async buildNow(): Promise<IBuildResult> {
     if (!this.config.cache.enabled && this.config.highlight.enabled) {
-      this.shikiPromise ??= createShikiRenderer(this.config.highlight)
+      this.shikiPromise ??= this.loadShiki()
     }
     const discovered = await this.discover()
-    const records = await this.compile(
-      discovered.map((document) => document.input),
-      this.retainModules,
-    )
-    this.replaceRecords(
-      records.map(documentMetadata),
-      discovered.map((document) => document.input),
-    )
+    const records = await this.compile(discovered, this.retainModules)
+    this.replaceRecords(records.map(documentMetadata), discovered)
     this.modules.clear()
     if (this.retainModules) {
       for (const record of records) this.modules.set(path.resolve(record.file), record.module)
@@ -253,9 +256,8 @@ class Compiler implements IAdapterCompiler {
 
   private async scanNow(): Promise<IBuildResult> {
     const discovered = await this.discover()
-    const inputs = discovered.map((document) => document.input)
-    const records = prepareNativeBatch(this.config, inputs, { metadataOnly: true }).takeMetadata()
-    this.replaceRecords(records, inputs)
+    const records = scanNativeDocuments(this.config, discovered)
+    this.replaceRecords(records, discovered)
     this.modules.clear()
     const changed = await this.writeOutputs()
     if (this.config.cache.enabled) {
@@ -278,7 +280,7 @@ class Compiler implements IAdapterCompiler {
     const current = this.records.get(file)
     if (!current) return 0
     this.records.delete(file)
-    this.sortedRecordsCache = undefined
+    this.outputCache = undefined
     this.modules.delete(file)
     this.sources.delete(file)
     const changed = await this.writeOutputs()
@@ -311,36 +313,41 @@ class Compiler implements IAdapterCompiler {
     if (!metadata) {
       throw new Error(`AMAMO_FILE_OUTSIDE_COLLECTION: ${file}`)
     }
-    for (const record of this.records.values()) {
-      if (
-        record.file !== file &&
-        record.collection === metadata.collection &&
-        record.key === metadata.key
-      ) {
-        throw new Error(`AMAMO_DOCUMENT_DUPLICATE_KEY: ${metadata.collection}/${metadata.key}`)
+    if (current?.collection !== metadata.collection || current.key !== metadata.key) {
+      for (const record of this.records.values()) {
+        if (record.collection === metadata.collection && record.key === metadata.key) {
+          throw new Error(`AMAMO_DOCUMENT_DUPLICATE_KEY: ${metadata.collection}/${metadata.key}`)
+        }
       }
     }
-    const document = await this.readDocument(metadata, source)
-    const records = await this.compile([document.input], true)
+    const [content, modifiedAt] = await Promise.all([
+      source ?? readFile(file, 'utf8'),
+      this.modifiedAt(file),
+    ])
+    const records = await this.compile([{ ...metadata, source: content, modifiedAt }], true)
     const record = records[0]
     if (!record) throw new Error(`AMAMO_NATIVE_RESULT_MISSING: ${file}`)
     const nextMeta = documentMetadata(record)
     this.records.set(file, nextMeta)
     if (
-      this.sortedRecordsCache &&
+      this.outputCache &&
       current &&
       current.collection === nextMeta.collection &&
       current.key === nextMeta.key
     ) {
-      const idx = this.sortedRecordsCache.findIndex((item) => item.file === file)
-      if (idx !== -1) this.sortedRecordsCache[idx] = nextMeta
-      else this.sortedRecordsCache = undefined
+      const index = this.outputCache.records.indexOf(current)
+      if (index === -1) {
+        this.outputCache = undefined
+      } else {
+        this.outputCache.records[index] = nextMeta
+        this.outputCache.documents[file] = indexEntry(nextMeta)
+      }
     } else {
-      this.sortedRecordsCache = undefined
+      this.outputCache = undefined
     }
     if (this.retainModules) {
       this.modules.set(file, record.module)
-      this.sources.set(file, document.input.source)
+      this.sources.set(file, content)
     }
     const changed = await this.writeOutputs({ next: nextMeta, previous: current })
     if (this.config.cache.enabled && current && current.cacheKey !== record.cacheKey) {
@@ -356,30 +363,41 @@ class Compiler implements IAdapterCompiler {
     }
   }
 
+  private async loadShiki(): Promise<IShikiRenderer> {
+    const { createShikiRenderer } = await import('./shiki.js')
+    return createShikiRenderer(this.config.highlight)
+  }
+
   private async compile(
     inputs: INativeDocumentInput[],
     includeModules: boolean,
   ): Promise<IDocumentRecord[]> {
-    const batch = prepareNativeBatch(this.config, inputs)
+    const batch = prepareNativeBatch(this.config, inputs, { includeModules })
     let highlights: IPackedHighlights = EMPTY_PACKED_HIGHLIGHTS
     if (this.config.highlight.enabled && batch.codeBlocks.length > 0) {
-      this.shikiPromise ??= createShikiRenderer(this.config.highlight)
+      this.shikiPromise ??= this.loadShiki()
       highlights = await (await this.shikiPromise).highlightPacked(batch.codeBlocks)
     }
-    return batch.finishPacked(highlights, { includeModules })
+    return batch.finishPacked(highlights)
   }
 
-  private async discover(): Promise<IDiscoveredDocument[]> {
+  private async discover(): Promise<INativeDocumentInput[]> {
     const sortedCollections = Object.entries(this.config.collections).toSorted(([left], [right]) =>
       left.localeCompare(right),
     )
+    const history = this.config.derived.lastModified
+      ? readGitHistory(
+          this.config.root,
+          sortedCollections.map(([, config]) => config.directory),
+        )
+      : undefined
     const walkedByCollection = await Promise.all(
       sortedCollections.map(async ([collection, config]) => ({
         collection,
         files: await walkFiles(config.directory),
       })),
     )
-    const documentsMetadata: IFileMetadata[] = []
+    const documentsMetadata: INativeDocumentInput[] = []
     const keys = new Map<string, string>()
     for (const { collection, files } of walkedByCollection) {
       for (const file of files) {
@@ -397,43 +415,48 @@ class Compiler implements IAdapterCompiler {
       }
     }
     this.gitModifiedTimes.clear()
-    if (this.config.derived.lastModified) {
-      const times = await gitLastModified(
-        this.config.root,
-        documentsMetadata.map(({ file }) => file),
-        Object.values(this.config.collections).map(({ directory }) => directory),
-      )
-      for (const [file, modifiedAt] of times) this.gitModifiedTimes.set(file, modifiedAt)
+    if (history) {
+      const log = await history
+      if (log) {
+        const wanted = new Map(
+          documentsMetadata.map(({ file }) => [
+            path.relative(this.config.root, file).split(path.sep).join('/'),
+            file,
+          ]),
+        )
+        let commitTime: string | undefined
+        for (const line of log.split(/\r?\n/u)) {
+          if (line.startsWith('AMAMO_COMMIT:')) {
+            commitTime = line.slice('AMAMO_COMMIT:'.length)
+          } else if (line && commitTime) {
+            const file = wanted.get(line)
+            if (file) {
+              this.gitModifiedTimes.set(file, commitTime)
+              wanted.delete(line)
+              if (wanted.size === 0) break
+            }
+          }
+        }
+      }
     }
-    const documents = await Promise.all(documentsMetadata.map((value) => this.readDocument(value)))
-    return documents.toSorted((left, right) => left.input.file.localeCompare(right.input.file))
+    documentsMetadata.sort((left, right) => left.file.localeCompare(right.file))
+    if (!this.retainModules && !this.config.derived.lastModified) return documentsMetadata
+    await Promise.all(
+      documentsMetadata.map(async (metadata) => {
+        const [source, modifiedAt] = await Promise.all([
+          this.retainModules ? readFile(metadata.file, 'utf8') : undefined,
+          this.modifiedAt(metadata.file),
+        ])
+        metadata.modifiedAt = modifiedAt
+        metadata.source = source
+      }),
+    )
+    return documentsMetadata
   }
 
-  private async readDocument(
-    metadata: IFileMetadata,
-    providedSource?: string,
-  ): Promise<IDiscoveredDocument> {
-    const gitTime = this.config.derived.lastModified
-      ? this.gitModifiedTimes.get(metadata.file)
-      : undefined
-    const needStat = this.config.derived.lastModified && gitTime === undefined
-    const [source, stats] = await Promise.all([
-      providedSource ?? readFile(metadata.file, 'utf8'),
-      needStat ? stat(metadata.file) : undefined,
-    ])
-    return {
-      input: {
-        collection: metadata.collection,
-        file: metadata.file,
-        key: metadata.key,
-        locale: metadata.locale,
-        modifiedAt: this.config.derived.lastModified
-          ? (gitTime ?? stats?.mtime.toISOString())
-          : undefined,
-        slug: metadata.slug,
-        source,
-      },
-    }
+  private async modifiedAt(file: string): Promise<string | undefined> {
+    if (!this.config.derived.lastModified) return undefined
+    return this.gitModifiedTimes.get(file) ?? (await stat(file)).mtime.toISOString()
   }
 
   private metadataForFile(file: string, expectedCollection?: string): IFileMetadata | undefined {
@@ -488,8 +511,13 @@ class Compiler implements IAdapterCompiler {
       return []
     }
 
-    this.sortedRecordsCache ??= [...this.records.values()].toSorted(compareRecords)
-    const records = this.sortedRecordsCache
+    if (!this.outputCache) {
+      const records = [...this.records.values()].toSorted(compareRecords)
+      const documents: Record<string, ReturnType<typeof indexEntry>> = {}
+      for (const record of records) documents[record.file] = indexEntry(record)
+      this.outputCache = { documents, records }
+    }
+    const { documents, records } = this.outputCache
     const outputs: Array<{ contents: string; path: string }> = []
     if (manifestsChanged) {
       outputs.push(...renderNativeManifests(this.config, records))
@@ -513,19 +541,7 @@ class Compiler implements IAdapterCompiler {
             cacheDirectory: this.config.cache.directory,
             config: this.config,
             configFingerprint: configurationFingerprint(this.config),
-            documents: Object.fromEntries(
-              records.map((record) => [
-                record.file,
-                {
-                  cacheKey: record.cacheKey,
-                  collection: record.collection,
-                  key: record.key,
-                  locale: record.locale,
-                  modifiedAt: record.modifiedAt,
-                  slug: record.slug,
-                },
-              ]),
-            ),
+            documents,
             version: 2,
           },
           null,
@@ -564,11 +580,13 @@ class Compiler implements IAdapterCompiler {
 
   private replaceRecords(records: IDocumentMetadata[], inputs: INativeDocumentInput[]): void {
     this.records.clear()
-    this.sortedRecordsCache = undefined
+    this.outputCache = undefined
     for (const record of records) this.records.set(path.resolve(record.file), record)
     this.sources.clear()
     if (this.retainModules) {
-      for (const input of inputs) this.sources.set(path.resolve(input.file), input.source)
+      for (const input of inputs) {
+        if (input.source !== undefined) this.sources.set(input.file, input.source)
+      }
     }
   }
 
@@ -579,7 +597,7 @@ class Compiler implements IAdapterCompiler {
 }
 
 export async function createCompiler(config: IAmamoMdxConfig): Promise<ICompiler> {
-  return createAdapterCompiler(config)
+  return createAdapterCompiler(config, { retainModules: false })
 }
 
 export async function createAdapterCompiler(
@@ -786,6 +804,10 @@ function compareRecords(left: IDocumentMetadata, right: IDocumentMetadata): numb
   return left.collection.localeCompare(right.collection) || left.key.localeCompare(right.key)
 }
 
+function indexEntry({ cacheKey, collection, key, locale, modifiedAt, slug }: IDocumentMetadata) {
+  return { cacheKey, collection, key, locale, modifiedAt, slug }
+}
+
 function documentMetadata(record: IDocumentRecord): IDocumentMetadata {
   return {
     cacheKey: record.cacheKey,
@@ -823,16 +845,11 @@ function cleanFileId(file: string): string {
   }
 }
 
-async function gitLastModified(
-  root: string,
-  files: string[],
-  pathspecs: string[],
-): Promise<Map<string, string>> {
-  const wanted = new Set(files.map(cleanFileId))
+async function readGitHistory(root: string, pathspecs: string[]): Promise<string> {
   const relativePathspecs = pathspecs
     .map((value) => path.relative(root, value))
     .filter((value) => !value.startsWith('..') && !path.isAbsolute(value))
-  if (wanted.size === 0 || relativePathspecs.length === 0) return new Map()
+  if (relativePathspecs.length === 0) return ''
   try {
     const { stdout } = await execFileAsync(
       'git',
@@ -848,25 +865,9 @@ async function gitLastModified(
       ],
       { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     )
-    const modified = new Map<string, string>()
-    const resolvedCache = new Map<string, string>()
-    let commitTime: string | undefined
-    for (const rawLine of stdout.split('\n')) {
-      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-      if (line.startsWith('AMAMO_COMMIT:')) {
-        commitTime = line.slice('AMAMO_COMMIT:'.length)
-      } else if (line && commitTime) {
-        let file = resolvedCache.get(line)
-        if (file === undefined) {
-          file = cleanFileId(path.resolve(root, line))
-          resolvedCache.set(line, file)
-        }
-        if (wanted.has(file) && !modified.has(file)) modified.set(file, commitTime)
-      }
-    }
-    return modified
+    return stdout
   } catch {
-    return new Map()
+    return ''
   }
 }
 

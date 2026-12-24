@@ -65,9 +65,9 @@ export default withAmamoMdx(amamo)(async (_phase, { defaultConfig }) => ({
 对于每个被导入的 `.mdx` 文件，`next-loader.cts` 会依次执行：
 
 1. 通过 `addDependency` 将 `<generatedDirectory>/index.json` 注册为打包依赖。
-2. 读取版本 2 的 `index.json`，校验其中的 `configFingerprint` 与 `cache.directory` 同当前包装器配置完全一致。
+2. 检查 `index.json` 是否发生变化。同一 loader 内的并发导入共享一次读取，文件变化前复用解析结果。每次导入仍会校验版本号 2、`configFingerprint` 和 `cache.directory`。
 3. 解析文件的真实路径（`realpath`），检索 `index.documents` 中的条目并校验 64 位十六进制 `cacheKey`。
-4. 调用 `compileNextDocument(config, input)`：缓存命中时直接返回 Rust 缓存模块，未命中时使用按配置指纹缓存的 Shiki 渲染器完成编译并落盘。
+4. 在 Node.js 中直接读取共享缓存，校验文档源码、配置指纹和缓存内容，并核对文档标识及媒体依赖。若缓存缺失、失效或当前 Node.js 无法解压 Zstd 数据，loader 会调用原生编译器，必要时重新生成缓存。
 5. 将 `[...record.dependencies, ...record.missingDependencies]` 注册为打包依赖（确保增删媒体文件会触发重新打包），最后返回 `record.module`。
 
 若 `index.json` 缺失、损坏或配置指纹不匹配，loader 会抛出 `AMAMO_NEXT_CACHE_MISS`。

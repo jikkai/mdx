@@ -197,3 +197,28 @@ test('adding a missing image refreshes cached MDX without editing its source', a
     await fixture.cleanup()
   }
 })
+
+test('disk scans and builds agree on metadata, validate media and respect in-memory edits', async () => {
+  const fixture = await createCompilerFixture()
+  const compiler = await createAdapterCompiler(fixture.config, { retainModules: false })
+  const second = path.join(path.dirname(fixture.post), 'another.mdx')
+  const source = fixture.source.replaceAll('Hello', '日本語の見出し')
+  try {
+    await writeFile(second, source)
+    await compiler.scan()
+    const publicData = await readFile(fixture.publicManifest, 'utf8')
+    assert.match(publicData, /日本語の見出し/)
+    assert.equal((await compiler.build()).outputsWritten, 0)
+    const edited = await compiler.transformSource(second, fixture.updatedSource)
+    assert.match(edited.code, /Updated/)
+    await compiler.scan()
+    assert.equal(await readFile(fixture.publicManifest, 'utf8'), publicData)
+
+    await unlink(path.join(path.dirname(second), 'image.png'))
+    await assert.rejects(compiler.scan(), /image\.png/)
+    assert.equal(await readFile(fixture.publicManifest, 'utf8'), publicData)
+  } finally {
+    await compiler.dispose()
+    await fixture.cleanup()
+  }
+})

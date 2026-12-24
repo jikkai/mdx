@@ -47,7 +47,7 @@ A full build executes the following steps:
 2. Derives `locale`, `slug`, and `key`, rejecting duplicate `(collection, key)` pairs with `AMAMO_DOCUMENT_DUPLICATE_KEY`.
 3. Reads document sources and (when `derived.lastModified` is enabled) batch-queries Git commit timestamps (`git log`), falling back to filesystem `mtime`.
 4. Checks BLAKE3 cache entries in `cache.directory` (when caching is enabled), verifying both `dependencies` and `missingDependencies`.
-5. Compiles uncached documents through the Rust MDAST/HAST pipeline, collects code blocks for JavaScript Shiki highlighting, injects highlighted HAST, and persists updated cache records.
+5. Compiles uncached documents in Rust and highlights each distinct combination of code, language, and metadata once per batch. Large batches can use multiple Shiki workers. Rust inserts the highlighted blocks in document order and writes the cache records.
 6. Replaces the compiler's in-memory record set, writes changed manifests, `collections.mjs`, `collections.d.mts`, and `index.json`, and prunes unreferenced cache files.
 
 ```ts

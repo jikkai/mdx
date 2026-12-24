@@ -47,7 +47,7 @@ const result = await compiler.build()
 2. 推导 `locale`、`slug` 与 `key`，遇到重复的 `(collection, key)` 时抛出 `AMAMO_DOCUMENT_DUPLICATE_KEY`。
 3. 读取全部文档源码；若启用 `derived.lastModified`，批量通过 Git 日志（`git log`）提取最近提交时间，未跟踪文件回退到文件系统 `mtime`。
 4. 校验 `cache.directory` 中的 BLAKE3 缓存记录，同时检查 `dependencies` 与 `missingDependencies` 是否变化。
-5. 对未命中缓存的文档运行 Rust MDAST/HAST 编译流水线、收集代码块交由 Shiki 高亮、回填高亮 HAST 并原子写入缓存。
+5. Rust 编译未命中缓存的文档。同一批次内，代码、语言和标注均相同的代码块只需高亮一次。大批量高亮可由多个 Shiki 工作线程并行处理。Rust 按文档中的原始顺序回填高亮结果并写入缓存。
 6. 替换编译器内存中的完整记录集，写入内容发生变化的 manifest、`collections.mjs`、`collections.d.mts` 与 `index.json`，并清理不再被引用的旧缓存文件。
 
 ```ts

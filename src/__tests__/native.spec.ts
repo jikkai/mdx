@@ -522,50 +522,24 @@ test('adds stable automatic heading IDs only when enabled', () => {
   assert.doesNotMatch(disabledModule ?? '', /id: "(?:route-planning|路线-规划|route-map)"/)
 })
 
-test('lets footnotes and task lists override the GFM bundle', () => {
-  const source =
-    '---\ntitle: GFM overrides\n---\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] Done\n\nReference[^note].\n\n[^note]: Footnote.\n'
-  const enabled = normalizeConfig({
-    ...sourceConfig,
-    highlight: false,
-    mdx: {
-      extensions: { footnotes: true, taskLists: true },
-      gfm: false,
-    },
+test('lets footnotes and task lists override the GFM bundle', async () => {
+  const body =
+    '| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] Done\n\nReference[^note].\n\n[^note]: Footnote.\n'
+  const enabled = await renderMdxPost(body, {
+    extensions: { footnotes: true, taskLists: true },
+    gfm: false,
   })
-  const enabledModule = prepareNativeBatch(enabled, [
-    {
-      collection: 'posts',
-      file: '/project/content/posts/enabled-gfm-parts.mdx',
-      key: 'enabled-gfm-parts',
-      source,
-    },
-  ]).finish([])[0]?.module
+  assert.match(enabled, /type="checkbox"/)
+  assert.match(enabled, /data-footnotes/)
+  assert.doesNotMatch(enabled, /<table/)
 
-  assert.match(enabledModule ?? '', /type: "checkbox"/)
-  assert.match(enabledModule ?? '', /"data-footnotes": true/)
-  assert.doesNotMatch(enabledModule ?? '', /_components\.table/)
-
-  const disabled = normalizeConfig({
-    ...sourceConfig,
-    highlight: false,
-    mdx: {
-      extensions: { footnotes: false, taskLists: false },
-      gfm: true,
-    },
+  const disabled = await renderMdxPost(body, {
+    extensions: { footnotes: false, taskLists: false },
+    gfm: true,
   })
-  const disabledModule = prepareNativeBatch(disabled, [
-    {
-      collection: 'posts',
-      file: '/project/content/posts/disabled-gfm-parts.mdx',
-      key: 'disabled-gfm-parts',
-      source,
-    },
-  ]).finish([])[0]?.module
-
-  assert.doesNotMatch(disabledModule ?? '', /type: "checkbox"/)
-  assert.doesNotMatch(disabledModule ?? '', /data-footnote-ref|data-footnotes/)
-  assert.match(disabledModule ?? '', /_components\.table/)
+  assert.doesNotMatch(disabled, /type="checkbox"/)
+  assert.doesNotMatch(disabled, /data-footnote-ref|data-footnotes/)
+  assert.match(disabled, /<table>.*<td>1<\/td><td>2<\/td>.*<\/table>/s)
 })
 
 test('namespaces footnote anchors per document', () => {
@@ -1240,6 +1214,52 @@ test('keeps Shiki block alignment and cache invalidation intact with all extensi
     const record2 = batch2.finish(await renderer.highlight(batch2.codeBlocks))[0]
     assert.ok(record2)
     assert.notEqual(record.cacheKey, record2.cacheKey)
+  } finally {
+    renderer.dispose()
+  }
+})
+
+test('renders large static containers with overrides and keeps authored MDX expressions live', async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => '| ' + i + ' | **你好** |').join('\n')
+  const table = '| ID | Label |\n| -- | -- |\n' + rows
+  const overrides = { td: 'mark', strong: 'em', ul: 'ol' }
+  const list = Array.from({ length: 12 }, (_, i) => '- item ' + i).join('\n')
+  const html = await renderMdxPost(table + '\n\n' + list, {}, overrides)
+  assert.equal(html.match(/<mark><em>你好<\/em><\/mark>/gu)?.length, 12)
+  assert.match(html, /<ol>\s*<li>item 0<\/li>/)
+  const live = await renderMdxPost(table + '\n| {6 * 7} | <i>live</i> |', {}, overrides)
+  assert.match(live, /<mark>42<\/mark><mark><i>live<\/i><\/mark>/)
+  const shadowed = await renderMdxPost(
+    'export const globalThis = null\n\n' + table + '\n\n' + list,
+    {},
+    overrides,
+  )
+  assert.equal(shadowed, html)
+})
+
+test('preserves highlighted text, repeated styles and per-render component overrides', async () => {
+  const source = '---\ntitle: Tokens\n---\n~~~ts\n' + 'const value = "<你好>"\n'.repeat(20) + '~~~'
+  const batch = prepareNativeBatch(config, [
+    { collection: 'posts', file: '/project/content/posts/snippet.mdx', key: 'snippet', source },
+  ])
+  const renderer = await createShikiRenderer(config.highlight)
+  try {
+    const [record] = batch.finishPacked(await renderer.highlightPacked(batch.codeBlocks))
+    assert.ok(record)
+    const code = record.module.replace(
+      '"react/jsx-runtime"',
+      JSON.stringify(import.meta.resolve('react/jsx-runtime')),
+    )
+    const { default: Post } = (await import(
+      `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+    )) as { default: ComponentType<{ components: Record<string, string> }> }
+    const render = (span: string) =>
+      renderToStaticMarkup(createElement(Post, { components: { pre: 'section', span } }))
+    const html = render('b')
+    assert.match(html, /<section[^>]+language-ts/)
+    assert.match(html, /<b style="[^"]*--shiki-dark:/)
+    assert.equal(html.match(/&lt;你好&gt;/gu)?.length, 20)
+    assert.equal(render('i'), html.replaceAll('<b ', '<i ').replaceAll('</b>', '</i>'))
   } finally {
     renderer.dispose()
   }

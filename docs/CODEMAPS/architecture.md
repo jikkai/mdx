@@ -15,20 +15,23 @@ The package is ESM and import-only (`next-loader.cts` is a CJS loader entry poin
 ```text
 IAmamoMdxConfig
   -> src/config.ts: normalizeConfig (Zod -> JSON Schema, plain-data + conflict validation)
-  -> src/compiler.ts: discover + read + serialized operation queue
-  -> src/native.ts: prepareNativeBatch
+  -> src/compiler.ts: discover + serialized operation queue
+  -> src/native.ts: prepareNativeBatch or scanNativeDocuments
+  -> native/src/lib.rs: read files in parallel or use supplied source, validate cache hits
   -> native/src/document.rs:
        YAML frontmatter -> jsonschema validation & defaults
        -> mdxjs::mdast_util_from_mdx (GFM constructs + math)
        -> MDAST: ruby -> abbreviations extraction -> headingIds/toc/structuredData -> readingTime -> code blocks -> hardBreaks
        -> HAST: alerts -> containers -> definitionLists -> figures -> wikiLinks -> inline_marks -> abbreviations -> smartypants
        -> footnote namespacing -> RaTeX math SVG -> table break cleanup -> relative media ESM imports -> autolinkHeadings -> externalLinks
-  -> src/shiki.ts: highlighted HAST via @shikijs/transformers
-  -> native/src/hast.rs + document.rs: inject highlights -> SWC JSX rewrite -> module exports -> BLAKE3/Zstd cache record
+  -> src/shiki.ts: deduplicate snippets, use shiki-worker.js for large batches, serialize each HAST
+  -> native/src/hast.rs + document.rs: decode highlights in parallel -> inject highlights -> SWC JSX rewrite -> module exports -> BLAKE3/Zstd cache record
   -> src/compiler.ts: manifests + collections.mjs + collections.d.mts + index.json
 ```
 
 Rust owns parsing, schema validation, Markdown/MDX AST transformations, RaTeX math SVG rendering, manifest projection, and persistent cache records. Shiki stays in JavaScript to use official bundled themes, grammars, transformers, and regex engines.
+
+The static JSX emitter packs large highlighted blocks and fully static tables and lists into data with a per-subtree dictionary of tags and props. The generated renderer resolves component overrides at render time. MDX expressions and imports retain the normal SWC transform. Large structured data exports use a JSON literal decoded at module evaluation.
 
 ## Adapter paths
 
@@ -39,9 +42,11 @@ Vite hotUpdate         -> media dependency lookup -> invalidate referencing MDX 
 Vite watcher           -> transform/remove -> collections.mjs invalidation -> full reload
 
 Next production build  -> compiler.build -> index.json (v2) + cache records
-Next dev server        -> compiler.scan -> index.json (v2) + recursive compiler watcher
+Next dev server        -> compiler.scan -> release each tree after metadata extraction -> index.json (v2) + watcher
 Other Next phases      -> loader rules only
-Turbopack / Webpack    -> next-loader.cts -> verify index.json fingerprint -> compileNextDocument (cache hit or on-demand compile)
+Turbopack / Webpack    -> next-loader.cts -> reuse unchanged index.json -> verify fingerprint
+                       -> next-cache.cts -> verify frame, source, config and media -> return cached JS
+                       -> next-runtime.ts on miss -> native cache lookup or on-demand compile
 ```
 
 Vite never reads `index.json`. Next requires persistent caching (`cache: true`) and binds built-in Turbopack/Webpack rules strictly to `*.mdx`.
@@ -49,7 +54,7 @@ Vite never reads `index.json`. Next requires persistent caching (`cache: true`) 
 ## Persistence
 
 - `generatedDirectory` (default `.amamo-mdx`): `collections.mjs`, `collections.d.mts`, `index.json`.
-- `cache.directory` (default `.amamo-mdx/cache`): BLAKE3-addressed document records (`<prefix>/<key>.cache`), plain JSON below 4 KiB or Zstd-compressed from 4 KiB to 64 MiB.
+- `cache.directory` (default `.amamo-mdx/cache`): BLAKE3-addressed document records (`<prefix>/<key>.cache`). An AMMC v2 frame stores separate JSON metadata and JS module bytes, followed by a SHA-256 checksum bound to the configuration fingerprint and source. Modules between 4 KiB and 64 MiB use Zstd when compression saves space.
 - `manifests.*.output`: pretty-printed JSON arrays or keyed objects resolved from `root`.
 - Shared generated outputs and manifests compare file bytes before writing to preserve mtimes.
 - Cache records and shared outputs write via same-directory temp files and atomic rename.

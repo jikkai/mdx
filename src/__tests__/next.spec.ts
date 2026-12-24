@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, readFile, realpath, unlink, writeFile } from 'node:fs/promises'
+import { access, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import type { NextConfig } from 'next'
@@ -105,6 +105,43 @@ test('compiles a Next cache miss on demand and watches unresolved media', async 
     await access(cacheFile)
     await writeFile(image, 'restored')
     assert.match(await runLoader(fixture.post, options, fixture.source), /import .*image\.png/)
+  } finally {
+    await compiler.dispose()
+    await fixture.cleanup()
+  }
+})
+
+test('concurrent imports observe atomic index replacements and recover after a failed read', async () => {
+  const fixture = await createCompilerFixture()
+  const compiler = await createAdapterCompiler(fixture.config, { retainModules: false })
+  const second = path.join(path.dirname(fixture.post), 'second.mdx')
+  const indexFile = path.join(fixture.generatedDirectory, 'index.json')
+  try {
+    await writeFile(second, fixture.updatedSource)
+    await compiler.build()
+    const original = await readFile(indexFile, 'utf8')
+    const { configFingerprint } = JSON.parse(original) as ILoaderIndex
+    const options = { configFingerprint, indexFile }
+    const [first, other] = await Promise.all([
+      runLoader(fixture.post, options, fixture.source),
+      runLoader(second, options, fixture.updatedSource),
+    ])
+    assert.match(first, /Hello/)
+    assert.match(other, /Updated/)
+
+    // Replacing an index with one of the same length must invalidate parsed entries.
+    const stale = original.replace(configFingerprint, 'x'.repeat(configFingerprint.length))
+    await writeFile(indexFile + '.tmp', stale)
+    await rename(indexFile + '.tmp', indexFile)
+    await assert.rejects(runLoader(second, options, fixture.updatedSource), /AMAMO_NEXT_CACHE_MISS/)
+    await writeFile(indexFile, '{')
+    await assert.rejects(runLoader(fixture.post, options, fixture.source), /AMAMO_NEXT_CACHE_MISS/)
+    await writeFile(indexFile, original)
+    assert.equal(await runLoader(fixture.post, options, fixture.source), first)
+
+    await compiler.remove(second)
+    await assert.rejects(runLoader(second, options, fixture.updatedSource), /AMAMO_NEXT_CACHE_MISS/)
+    assert.equal(await runLoader(fixture.post, options, fixture.source), first)
   } finally {
     await compiler.dispose()
     await fixture.cleanup()

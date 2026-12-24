@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-
 import { test } from 'vitest'
-
 import type { IFrontmatterSchema } from '../config.js'
 import { defineConfig, normalizeConfig, z } from '../config.js'
 
